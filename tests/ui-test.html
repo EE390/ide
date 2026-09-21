@@ -6,27 +6,43 @@
 <iframe id="f" src="../ui/index.html" style="width:1300px;height:900px;border:1px solid #ccc"></iframe>
 <script>
 var results = [];
-function check(name, cond, detail) { results.push({ test: name, pass: !!cond, detail: String(detail || "") }); }
+/* Written out after every check, so a hang shows how far the run got. */
+function report() { document.getElementById("out").textContent = JSON.stringify(results, null, 1); }
+function check(name, cond, detail) {
+  results.push({ test: name, pass: !!cond, detail: String(detail || "") });
+  report();
+}
 function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-document.getElementById("f").onload = function () {
-  var w = this.contentWindow, d = this.contentDocument;
+var frame = document.getElementById("f");
+/* Served locally the iframe can finish before this script runs, so onload alone
+   would never fire and the page would sit at "running" forever. */
+function start() {
+  var w = frame.contentWindow, d = frame.contentDocument;
   var errs = [];
   w.addEventListener("error", function (e) { errs.push(String(e.message)); });
 
-  function leds() {
-    return Array.prototype.map.call(d.querySelectorAll(".led"), function (l) {
+  /* Lamps carry brightness as inline opacity on an inner .led-glow, because the
+     board shows how long each one was lit rather than where the pins sit. */
+  function lit(sel) {
+    return Array.prototype.map.call(d.querySelectorAll(sel), function (l) {
       return l.classList.contains("on") ? 1 : 0;
     }).join("");
   }
+  function leds() { return lit("#leds .led-glow"); }
   function status() { return d.getElementById("build-status").textContent; }
 
   Promise.resolve()
     .then(function () {
       check("starter program assembles", /bytes/.test(status()), status());
-      check("board rendered", d.querySelectorAll(".led").length === 8 &&
-                              d.querySelectorAll(".seg-digit").length === 8,
-            d.querySelectorAll(".led").length + " leds, " + d.querySelectorAll(".seg-digit").length + " digits");
+      check("board rendered", d.querySelectorAll("#leds .led-glow").length === 8 &&
+                              d.querySelectorAll(".seg-digit").length === 8 &&
+                              d.querySelectorAll(".pix").length === 64 &&
+                              d.querySelectorAll(".padbtn").length === 16,
+            d.querySelectorAll("#leds .led-glow").length + " leds, " +
+            d.querySelectorAll(".seg-digit").length + " digits, " +
+            d.querySelectorAll(".pix").length + " matrix pixels, " +
+            d.querySelectorAll(".padbtn").length + " keypad keys");
       check("registers shown", d.querySelectorAll(".reg").length >= 24, d.querySelectorAll(".reg").length + " registers");
       check("runs outside the desktop app", w.EE390Ide.isDesktop() === false, "no Tauri, as expected in a browser");
 
@@ -70,11 +86,18 @@ document.getElementById("f").onload = function () {
       check("Timer 0 counts ~921.6 per ms", Math.abs(counts - 922) < 40, counts + " counts");
 
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
-      document.getElementById("out").textContent = JSON.stringify(results, null, 1);
+      report();
     })
     .catch(function (e) {
       results.push({ test: "harness", pass: false, detail: String(e && e.message || e) });
-      document.getElementById("out").textContent = JSON.stringify(results, null, 1);
+      report();
     });
-};
+}
+
+if (frame.contentDocument && frame.contentDocument.readyState === "complete" &&
+    frame.contentWindow && frame.contentWindow.EE390Ide) {
+  start();
+} else {
+  frame.onload = start;
+}
 </script>

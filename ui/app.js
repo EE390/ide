@@ -41,21 +41,33 @@
   var el = {};
   ["open", "save", "saveas", "assemble", "savehex", "run", "step", "reset", "speed",
    "port", "rescan", "flash", "filename", "build-status", "source", "gutter", "output",
-   "clock", "leds", "segments", "regs", "buzzer", "buzz-text"]
+   "clock", "leds", "loads", "segments", "matrix", "keypad", "regs", "buzzer", "buzz-text"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
   var dirty = true, filePath = null, fileDirty = false;
   var pressed = {};
+  var keyDown = {};                 // "row,col" -> true while a keypad key is held
   var audio = null, osc = null, gain = null, audioFailed = false;
 
-  /* ---------------------------------------------------------------- board */
+  /* ---------------------------------------------------------------- board
+   *
+   * The display and the LEDs are multiplexed far faster than the screen
+   * refreshes, so reading the ports once a frame shows aliasing noise rather
+   * than a picture. Everything visual is integrated over time instead, the way
+   * the eye integrates a multiplexed display. Mirrors the website's lab.js.
+   */
 
-  var segEls = [], ledEls = [], segLatch = [0, 0, 0, 0, 0, 0, 0, 0];
-  var segClasses = ["s-a", "s-b", "s-c", "s-d", "s-e", "s-f", "s-g", "s-dp"];
+  var segEls = [], ledEls = [], loadEls = [], pixEls = [];
+  /* The polygons sit in the DOM as a,f,b,g,e,c,d,dp; P0 carries them as
+   * bit 0 = a through bit 6 = g, with bit 7 the decimal point. */
+  var SEG_BIT = [0, 5, 1, 6, 4, 2, 3, 7];
+  var KEYPAD = [["1", "2", "3", "A"], ["4", "5", "6", "B"],
+                ["7", "8", "9", "C"], ["*", "0", "#", "D"]];
 
   function buildBoard() {
-    for (var i = 0; i < 8; i++) {
+    var i, r, c;
+    for (i = 0; i < 8; i++) {
       var d = document.createElement("div");
       d.className = "seg-digit";
       d.innerHTML =
@@ -69,33 +81,215 @@
         '<polygon class="s s-d" points="8,64 32,64 28,60 12,60"/>' +
         '<circle class="s s-dp" cx="37" cy="63" r="2.5"/></svg>';
       el.segments.appendChild(d);
-      segEls.push(d);
+      segEls.push(d.querySelectorAll(".s"));
 
       var w = document.createElement("div");
       w.className = "led-cell";
-      w.innerHTML = '<span class="led"></span><span class="led-name">D' + (i + 1) + "</span>";
+      w.innerHTML = '<span class="led"><span class="led-glow"></span></span>' +
+        '<span class="led-name">D' + (i + 1) + "</span>";
       el.leds.appendChild(w);
-      ledEls.push(w.querySelector(".led"));
+      ledEls.push(w.querySelector(".led-glow"));
     }
+    for (i = 0; i < 6; i++) {
+      var o = document.createElement("div");
+      o.className = "led-cell";
+      o.innerHTML = '<span class="led led-load"><span class="led-glow"></span></span>' +
+        '<span class="led-name">O' + (i + 1) + "</span>";
+      el.loads.appendChild(o);
+      loadEls.push(o.querySelector(".led-glow"));
+    }
+    for (i = 0; i < 64; i++) {
+      var p = document.createElement("span");
+      p.className = "pix";
+      el.matrix.appendChild(p);
+      pixEls.push(p);
+    }
+    for (r = 0; r < 4; r++) {
+      for (c = 0; c < 4; c++) {
+        var k = document.createElement("button");
+        k.type = "button";
+        k.className = "padbtn";
+        k.setAttribute("data-row", r);
+        k.setAttribute("data-col", c);
+        k.textContent = KEYPAD[r][c];
+        el.keypad.appendChild(k);
+        wirePad(k, r, c);      // these keys only exist now, so bind them here
+      }
+    }
+  }
+
+  function wirePad(node, row, col) {
+    holdable(node,
+      function () { padPress(row, col, true); },
+      function () { padPress(row, col, false); });
+  }
+
+  /* A 74HC595 shifting on SRCLK and latching on RCLK, driving the matrix rows. */
+  var shift595 = 0, latch595 = 0, prevP3 = 0xFF;
+
+  function clock595(p3) {
+    var wasSr = (prevP3 >> 6) & 1, isSr = (p3 >> 6) & 1;
+    var wasRc = (prevP3 >> 5) & 1, isRc = (p3 >> 5) & 1;
+    if (!wasSr && isSr) shift595 = ((shift595 << 1) | ((p3 >> 4) & 1)) & 0xFF;
+    if (!wasRc && isRc) latch595 = shift595;
+    prevP3 = p3;
+  }
+
+  /* Two different problems, so two ways of measuring how long a lamp was lit.
+   *
+   * The scanned display sweeps more slowly than the screen refreshes: about
+   * 8 ms for the 7-segment example and 19 ms for the 8x8 matrix, against a 17 ms
+   * frame. One frame therefore only ever catches part of the picture, so those
+   * totals are carried forward with an exponential decay over 50 ms of simulated
+   * time, roughly what the eye does.
+   *
+   * Lamps a program drives directly need no such help. Their duty over the frame
+   * just ran is already a good brightness, and measuring only that frame means a
+   * lamp switched off goes dark at once, the way the real ones do. */
+  var PERSIST_S = 0.05;
+  var VISIBLE = 0.08;               // below this a lamp emitted too little to see
+  var acc = null;                   // display, decayed across frames
+  var now = null;                   // directly driven lamps, this frame only
+
+  function newAcc() {
+    var a = { span: 0, sel: [], seg: [], col: [], pix: [] }, i;
+    for (i = 0; i < 8; i++) { a.sel.push(0); a.col.push(0); a.seg.push([0,0,0,0,0,0,0,0]); }
+    for (i = 0; i < 64; i++) a.pix.push(0);
+    return a;
+  }
+
+  function newNow() {
+    var n = { span: 0, led: [], load: [] }, i;
+    for (i = 0; i < 8; i++) n.led.push(0);
+    for (i = 0; i < 6; i++) n.load.push(0);
+    return n;
+  }
+
+  function fade(a, seconds) {
+    var k = Math.exp(-seconds / PERSIST_S), i, s;
+    a.span *= k;
+    for (i = 0; i < 8; i++) {
+      a.sel[i] *= k; a.col[i] *= k;
+      for (s = 0; s < 8; s++) a.seg[i][s] *= k;
+    }
+    for (i = 0; i < 64; i++) a.pix[i] *= k;
+  }
+
+  function accumulate(p0, p1, p2, dt) {
+    var digit = (p2 >> 2) & 7, s, i, r, c;
+    acc.span += dt;
+    now.span += dt;
+    acc.sel[digit] += dt;
+    if (p0) for (s = 0; s < 8; s++) if ((p0 >> s) & 1) acc.seg[digit][s] += dt;
+    for (i = 0; i < 8; i++) if (!((p2 >> i) & 1)) now.led[i] += dt;      // active low
+    for (i = 0; i < 6; i++) if ((p1 >> i) & 1) now.load[i] += dt;        // active high
+    /* A matrix pixel is lit when its 595 row bit is high and its P0 column is
+     * low. Row 0 is the top, which is bit 7 of the shift register. */
+    if (latch595) {
+      for (c = 0; c < 8; c++) {
+        if ((p0 >> c) & 1) continue;
+        acc.col[c] += dt;
+        for (r = 0; r < 8; r++) if ((latch595 >> (7 - r)) & 1) acc.pix[r * 8 + c] += dt;
+      }
+    }
+  }
+
+  function integrate() {
+    if (!emu) return view();
+    if (!acc) acc = newAcc();
+    now = newNow();                        // the directly driven lamps start fresh
+    var span = emu.cycles - emu.winCycles;
+    if (span <= 0) {                       // stopped: show this instant instead
+      acc = newAcc();
+      accumulate(emu.sfr[A.P0], emu.sfr[A.P1], emu.sfr[A.P2], 1);
+      return view();
+    }
+    fade(acc, span * EmuLib.CYCLE_S);
+    var log = emu.portLog;
+    var p0 = emu.winPorts[0], p1 = emu.winPorts[1], p2 = emu.winPorts[2];
+    var at = emu.winCycles;
+    for (var k = 0; k < log.length; k++) {
+      var when = log[k][0], addr = log[k][1], val = log[k][2];
+      if (when > at) { accumulate(p0, p1, p2, when - at); at = when; }
+      if (addr === A.P0) p0 = val;
+      else if (addr === A.P1) p1 = val;
+      else if (addr === A.P2) p2 = val;
+      else clock595(val);
+    }
+    if (emu.cycles > at) accumulate(p0, p1, p2, emu.cycles - at);
+    return view();
+  }
+
+  /* A lamp lit one-eighth of the time, as every digit of an eight-way multiplex
+   * is, looks as bright as a steady one, so full brightness is reached at 1/8. */
+  function pov(f) { return f <= 0 ? 0 : Math.min(1, Math.sqrt(f * 8)); }
+  /* Under about one percent duty a lamp is emitting too little light to see,
+   * which also keeps the running average from leaving a glow behind a lamp
+   * that has just been switched off. */
+  function ledGlow(f) { return f < 0.01 ? 0 : Math.pow(Math.min(1, f), 1 / 2.2); }
+
+  function view() {
+    var out = { seg: [], led: [], load: [], pix: [] };
+    var span = acc && acc.span > 0 ? acc.span : 1;
+    var frameSpan = now && now.span > 0 ? now.span : 1;
+    var d, s, r, c, sel, col;
+    for (d = 0; d < 8; d++) {
+      var row = [];
+      sel = acc ? acc.sel[d] : 0;
+      for (s = 0; s < 8; s++) row.push(sel > 0 ? (acc.seg[d][s] / sel) * pov(sel / span) : 0);
+      out.seg.push(row);
+    }
+    for (c = 0; c < 8; c++) {
+      col = acc ? acc.col[c] : 0;
+      for (r = 0; r < 8; r++) {
+        out.pix[r * 8 + c] = col > 0 ? (acc.pix[r * 8 + c] / col) * pov(col / span) : 0;
+      }
+    }
+    for (d = 0; d < 8; d++) out.led.push(now ? ledGlow(now.led[d] / frameSpan) : 0);
+    for (d = 0; d < 6; d++) out.load.push(now ? ledGlow(now.load[d] / frameSpan) : 0);
+    return out;
+  }
+
+  function setGlow(node, g) {
+    if (g > VISIBLE) {
+      node.classList.add("on");
+      node.style.opacity = g.toFixed(3);
+    } else {
+      node.classList.remove("on");
+      node.style.opacity = "";
+    }
+  }
+
+  /* A held keypad key ties its column pin to whatever its row pin is driving. */
+  function keypadPins(latch) {
+    var mask = 0xFF;
+    Object.keys(keyDown).forEach(function (k) {
+      if (!keyDown[k]) return;
+      var rc = k.split(",");
+      var rowBit = 7 - (+rc[0]), colBit = 3 - (+rc[1]);
+      if (!((latch >> rowBit) & 1)) mask &= ~(1 << colBit);
+    });
+    return mask;
   }
 
   function hex2(v) { return ("0" + (v & 0xFF).toString(16).toUpperCase()).slice(-2) + "H"; }
 
-  function refreshBoard() {
+  function refreshBoard(lamps) {
     if (!emu) return;
-    var p2 = emu.sfr[A.P2], p0 = emu.sfr[A.P0], i;
-    for (i = 0; i < 8; i++) ledEls[i].classList.toggle("on", !((p2 >> i) & 1));
-    var dig = (p2 >> 2) & 7;
-    if (p0 !== 0) segLatch[dig] = p0;
+    var v = lamps || integrate();
+    var i, s;
     for (i = 0; i < 8; i++) {
-      for (var s = 0; s < 8; s++) {
-        segEls[i].querySelector("." + segClasses[s]).classList.toggle("on", !!((segLatch[i] >> s) & 1));
-      }
+      for (s = 0; s < 8; s++) setGlow(segEls[i][s], v.seg[i][SEG_BIT[s]]);
     }
+    for (i = 0; i < 8; i++) setGlow(ledEls[i], v.led[i]);
+    for (i = 0; i < 6; i++) setGlow(loadEls[i], v.load[i]);
+    for (i = 0; i < 64; i++) setGlow(pixEls[i], v.pix[i]);
     var pc = emu.pc.toString(16).toUpperCase();
     var rows = [["PC", "0000".slice(pc.length) + pc + "H"], ["A", hex2(emu.sfr[A.ACC])],
       ["B", hex2(emu.sfr[A.B])], ["SP", hex2(emu.sfr[A.SP])], ["PSW", hex2(emu.pswWithParity())],
-      ["P0", hex2(emu.sfr[A.P0])], ["P1", hex2(emu.sfr[A.P1])], ["P2", hex2(emu.sfr[A.P2])],
+      /* Pin values, not latch values: what MOV A,Pn would read, so a held
+       * button or keypad key shows here the same way it does in the program. */
+      ["P0", hex2(emu.rd(A.P0))], ["P1", hex2(emu.rd(A.P1))], ["P2", hex2(emu.rd(A.P2))],
       ["P3", hex2(emu.rd(A.P3))], ["TMOD", hex2(emu.sfr[A.TMOD])], ["TCON", hex2(emu.sfr[A.TCON])],
       ["TH0", hex2(emu.sfr[A.TH0])], ["TL0", hex2(emu.sfr[A.TL0])], ["TH1", hex2(emu.sfr[A.TH1])],
       ["TL1", hex2(emu.sfr[A.TL1])], ["IE", hex2(emu.sfr[A.IE])]];
@@ -121,6 +315,14 @@
       osc.connect(gain).connect(audio.destination);
       osc.start();
     } catch (e) { audio = osc = gain = null; audioFailed = true; }
+  }
+
+  function buzzerEdges() {
+    var out = [];
+    for (var i = 0; i < emu.p2Log.length; i++) {
+      if (emu.p2Log[i][1] === 5) out.push(emu.p2Log[i]);
+    }
+    return out;
   }
 
   function updateSound(edges) {
@@ -188,8 +390,15 @@
     var rom = new Uint8Array(0x10000).fill(0xFF);
     Object.keys(res.code).forEach(function (a) { rom[a] = res.code[a]; });
     emu = new EmuLib.Emu(rom);
+    emu.wirePins = function (addr, latch) {
+      return addr === A.P1 ? keypadPins(latch) : 0xFF;
+    };
+    shift595 = latch595 = 0;
+    acc = null;
+    now = null;
+    prevP3 = 0xFF;
     applyButtons();
-    segLatch = [0, 0, 0, 0, 0, 0, 0, 0];
+    emu.markWindow();
     el["build-status"].textContent = res.bytesUsed + " bytes";
     say("Assembled: " + res.bytesUsed + " bytes, no errors.");
     refreshBoard();
@@ -211,6 +420,7 @@
     el.run.classList.toggle("primary", !state);
     if (state) {
       lastFrame = performance.now();
+      if (emu) emu.markWindow();
       rafId = requestAnimationFrame(frame);
     } else {
       if (rafId) cancelAnimationFrame(rafId);
@@ -223,7 +433,7 @@
     if (!running || !emu) return;
     var wall = Math.min((now - lastFrame) / 1000, 0.05);
     lastFrame = now;
-    var before = emu.p2Log.length;
+    emu.markWindow();
     try {
       emu.runFor(wall * parseFloat(el.speed.value), 400000);
     } catch (e) {
@@ -231,11 +441,9 @@
       showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]);
       return;
     }
-    var edges = [];
-    for (var i = before; i < emu.p2Log.length; i++) if (emu.p2Log[i][1] === 5) edges.push(emu.p2Log[i]);
-    if (emu.p2Log.length > 20000) emu.p2Log = emu.p2Log.slice(-4000);
-    updateSound(edges);
-    refreshBoard();
+    var lamps = integrate();
+    updateSound(buzzerEdges());
+    refreshBoard(lamps);
     rafId = requestAnimationFrame(frame);
   }
 
@@ -328,6 +536,7 @@
   el.step.addEventListener("click", function () {
     if (running) setRunning(false);
     if ((!emu || dirty) && !build()) return;
+    emu.markWindow();
     try { emu.step(); } catch (e) { showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]); }
     refreshBoard();
   });
@@ -361,10 +570,25 @@
     if (!running) refreshBoard();
   }
 
+  function padPress(row, col, down) {
+    keyDown[row + "," + col] = down;
+    var sel = '.padbtn[data-row="' + row + '"][data-col="' + col + '"]';
+    document.querySelectorAll(sel).forEach(function (b) { b.classList.toggle("down", down); });
+    if (!running) refreshBoard();
+  }
+
+  function holdable(node, onDown, onUp) {
+    ["mousedown", "touchstart"].forEach(function (ev) {
+      node.addEventListener(ev, function (e) { e.preventDefault(); onDown(); });
+    });
+    ["mouseup", "mouseleave", "touchend", "touchcancel"].forEach(function (ev) {
+      node.addEventListener(ev, onUp);
+    });
+  }
+
   document.querySelectorAll(".keybtn").forEach(function (b) {
     var bit = +b.getAttribute("data-bit");
-    b.addEventListener("mousedown", function (e) { e.preventDefault(); press(bit, true); });
-    ["mouseup", "mouseleave"].forEach(function (ev) { b.addEventListener(ev, function () { press(bit, false); }); });
+    holdable(b, function () { press(bit, true); }, function () { press(bit, false); });
   });
 
   var KEYMAP = { "1": 1, "2": 0, "3": 2, "4": 3 };
@@ -384,16 +608,17 @@
   window.EE390Ide = {
     advance: function (seconds) {
       if (!emu) return 0;
-      var before = emu.p2Log.length;
+      emu.markWindow();
       emu.runFor(seconds, 4000000);
-      var edges = [];
-      for (var i = before; i < emu.p2Log.length; i++) if (emu.p2Log[i][1] === 5) edges.push(emu.p2Log[i]);
-      updateSound(edges);
-      refreshBoard();
+      var lamps = integrate();
+      updateSound(buzzerEdges());
+      refreshBoard(lamps);
       return emu.cycles;
     },
     press: press,
+    padPress: padPress,
     build: build,
+    view: view,
     emu: function () { return emu; },
     isDesktop: function () { return !!TAURI; }
   };

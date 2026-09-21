@@ -91,11 +91,27 @@ body {
 .seg-digit .s { fill: #23292c; }
 .seg-digit .s.on { fill: #ff4436; }
 
+/* Lamps carry their brightness as inline opacity, because a multiplexed digit
+   is lit for only a slice of each frame. See ui/app.js. */
+.pix-grid { display: grid; grid-template-columns: repeat(8, 13px); gap: 3px;
+  padding: 9px; border-radius: 8px; background: #14181a; width: max-content; }
+.pix { width: 13px; height: 13px; border-radius: 50%; background: #23292c; }
+.pix.on { background: #ff4436; box-shadow: 0 0 6px rgba(255, 68, 54, 0.7); }
+
 .led-row { display: flex; gap: 11px; flex-wrap: wrap; }
 .led-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-.led { width: 18px; height: 18px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); }
-.led.on { background: #ff5347; border-color: #ff5347; box-shadow: 0 0 9px rgba(255, 83, 71, 0.75); }
+.led { position: relative; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--surface-2); border: 1px solid var(--border); }
+.led-glow { position: absolute; inset: -1px; border-radius: 50%; opacity: 0; }
+.led-glow.on { background: #ff5347; box-shadow: 0 0 9px rgba(255, 83, 71, 0.75); }
+.led-load .led-glow.on { background: #30c06a; box-shadow: 0 0 9px rgba(48, 192, 106, 0.75); }
 .led-name { font-size: 0.68rem; color: var(--muted); font-family: var(--mono); }
+
+.pad-grid { display: grid; grid-template-columns: repeat(4, 40px); gap: 5px; }
+.padbtn { font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer;
+  height: 36px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text); }
+.padbtn.down { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 
 .key-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .keybtn {
