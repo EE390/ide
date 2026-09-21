@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>EE 390 IDE — UI test</title>
+<p>Serve the repository root and open this page: it drives <code>ui/index.html</code> in a frame.</p>
+<pre id="out">running</pre>
+<iframe id="f" src="../ui/index.html" style="width:1300px;height:900px;border:1px solid #ccc"></iframe>
+<script>
+var results = [];
+function check(name, cond, detail) { results.push({ test: name, pass: !!cond, detail: String(detail || "") }); }
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+document.getElementById("f").onload = function () {
+  var w = this.contentWindow, d = this.contentDocument;
+  var errs = [];
+  w.addEventListener("error", function (e) { errs.push(String(e.message)); });
+
+  function leds() {
+    return Array.prototype.map.call(d.querySelectorAll(".led"), function (l) {
+      return l.classList.contains("on") ? 1 : 0;
+    }).join("");
+  }
+  function status() { return d.getElementById("build-status").textContent; }
+
+  Promise.resolve()
+    .then(function () {
+      check("starter program assembles", /bytes/.test(status()), status());
+      check("board rendered", d.querySelectorAll(".led").length === 8 &&
+                              d.querySelectorAll(".seg-digit").length === 8,
+            d.querySelectorAll(".led").length + " leds, " + d.querySelectorAll(".seg-digit").length + " digits");
+      check("registers shown", d.querySelectorAll(".reg").length >= 24, d.querySelectorAll(".reg").length + " registers");
+      check("runs outside the desktop app", w.EE390Ide.isDesktop() === false, "no Tauri, as expected in a browser");
+
+      w.EE390Ide.advance(0.02);
+      check("D1 off with no button", leds()[0] === "0", leds());
+      w.EE390Ide.press(1, true);
+      w.EE390Ide.advance(0.02);
+      check("D1 lights while K1 is held", leds()[0] === "1", leds());
+      w.EE390Ide.press(1, false);
+      w.EE390Ide.advance(0.02);
+      check("D1 goes out when released", leds()[0] === "0", leds());
+
+      // a deliberate mistake must be reported, with a clickable line
+      var src = d.getElementById("source");
+      src.value = ["MAIN:", "  MOV A, #", "  SJMP NOWHERE", "  END"].join(String.fromCharCode(10));
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("assemble").click();
+      var out = d.getElementById("output");
+      check("errors reported", /error|unknown|missing/i.test(out.textContent), out.textContent.slice(0, 90));
+      check("errors link to a line", !!out.querySelector("button[data-line]"),
+            out.querySelector("button[data-line]") ? out.querySelector("button[data-line]").textContent : "none");
+
+      // a good edit is assembled by Run, not ignored
+      src.value = ["        ORG 0000H", "MAIN:   CLR P2.3", "        SJMP MAIN", "        END"].join(String.fromCharCode(10));
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("run").click();
+      w.EE390Ide.advance(0.01);
+      check("edited program is reassembled", leds() === "00010000", leds());
+
+      // timers still work: 1 ms of Timer 0 must advance TL0
+      src.value = ["        ORG 0000H",
+                   "        MOV TMOD, #01H",
+                   "        SETB TR0",
+                   "HERE:   SJMP HERE",
+                   "        END"].join(String.fromCharCode(10));
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("assemble").click();
+      w.EE390Ide.advance(0.001);
+      var e = w.EE390Ide.emu();
+      var counts = (e.sfr[0x8C] << 8) | e.sfr[0x8A];     // TH0:TL0
+      check("Timer 0 counts ~921.6 per ms", Math.abs(counts - 922) < 40, counts + " counts");
+
+      check("no uncaught errors", errs.length === 0, errs.join(" | "));
+      document.getElementById("out").textContent = JSON.stringify(results, null, 1);
+    })
+    .catch(function (e) {
+      results.push({ test: "harness", pass: false, detail: String(e && e.message || e) });
+      document.getElementById("out").textContent = JSON.stringify(results, null, 1);
+    });
+};
+</script>

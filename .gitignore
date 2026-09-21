@@ -1,0 +1,18 @@
+# Rust / Tauri build output
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Generated icons (built from ui/app-icon.png by `cargo tauri icon`)
+src-tauri/icons/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Local test output
+*.log
+__pycache__/
