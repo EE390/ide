@@ -68,6 +68,53 @@ jobs:
       - name: Generate icons
         run: cargo tauri icon ui/app-icon.png
 
+      # The C compiler is bundled, so it has to be on the build machine first.
+      # scripts/stage_sdcc.py trims a full install (236 MB) to the 15 MB of mcs51
+      # pieces the app actually runs. Pin one version: students' HEX should not
+      # depend on which machine built their IDE.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SDCC
+        shell: bash
+        env:
+          SDCC_VERSION: "4.6.0"
+        run: |
+          set -eu
+          case "${{ runner.os }}" in
+            Linux)
+              base="sdcc-linux-amd64/${SDCC_VERSION}"
+              file="sdcc-${SDCC_VERSION}-amd64-unknown-linux2.5.tar.bz2" ;;
+            macOS)
+              base="sdcc-macos-amd64/${SDCC_VERSION}"
+              file="sdcc-${SDCC_VERSION}-x86_64-apple-macosx.tar.bz2" ;;
+            Windows)
+              base="sdcc-win64/${SDCC_VERSION}"
+              file="sdcc-${SDCC_VERSION}-x64-setup.exe" ;;
+          esac
+          url="https://downloads.sourceforge.net/project/sdcc/${base}/${file}"
+          echo "fetching $url"
+          curl -fL --retry 3 -o "$file" "$url"
+          mkdir -p sdcc-install
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # The NSIS installer unpacks without running, which avoids a GUI prompt.
+            7z x -osdcc-install "$file" > /dev/null
+          else
+            tar -xjf "$file" -C sdcc-install --strip-components=1
+          fi
+          ls sdcc-install
+
+      - name: Stage the bundled compiler
+        run: python scripts/stage_sdcc.py --from sdcc-install
+
+      - name: Check the compiler was staged
+        run: python scripts/stage_sdcc.py --check
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test
+
       - name: Build
         run: cargo tauri build ${{ matrix.args }}
 

@@ -85,6 +85,35 @@ function start() {
       var counts = (e.sfr[0x8C] << 8) | e.sfr[0x8A];     // TH0:TL0
       check("Timer 0 counts ~921.6 per ms", Math.abs(counts - 922) < 40, counts + " counts");
 
+      // ---- C support -------------------------------------------------------
+      // Real SDCC 4.6.2 output, copied verbatim from a build of each mistake.
+      var diag = w.EE390Ide.parseSdcc([
+        "e1.c:6: syntax error: token -> '}' ; column 1",
+        "e2.c:2: warning 158: overflow in implicit constant conversion",
+        "e3.c:4: error 20: Undefined identifier 'undeclared_thing'",
+        "?ASlink-Error-Could not get 1064 consecutive bytes in internal RAM for area DSEG."
+      ].join(String.fromCharCode(10)));
+
+      check("SDCC diagnostics parsed", diag.length === 4, JSON.stringify(diag.map(function (d) { return d.line; })));
+      check("SDCC line numbers read", diag[0].line === 6 && diag[1].line === 2 && diag[2].line === 4,
+            diag.map(function (d) { return d.line; }).join(","));
+      check("SDCC warnings not shown as errors", diag[1].warning === true && diag[2].warning === false,
+            "warning=" + diag[1].warning + ", error=" + diag[2].warning);
+      // The const/DSEG failure is a graded MP3 question, so it must survive parsing.
+      check("linker errors kept", /consecutive bytes in internal RAM/.test(diag[3].message), diag[3].message);
+
+      w.EE390Ide.setLang("c");
+      check("C starter offered", w.EE390Ide.lang() === "c" && /Compile/.test(d.getElementById("assemble").textContent),
+            d.getElementById("assemble").textContent);
+      d.getElementById("assemble").click();
+      check("C needs the desktop app in a browser", /desktop/i.test(d.getElementById("output").textContent),
+            d.getElementById("output").textContent.slice(0, 80));
+
+      w.EE390Ide.setLang("asm");
+      check("switching back restores the assembler", w.EE390Ide.lang() === "asm" &&
+            /Assemble/.test(d.getElementById("assemble").textContent),
+            d.getElementById("assemble").textContent);
+
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
       report();
     })

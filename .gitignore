@@ -6,6 +6,10 @@ src-tauri/gen/
 # Generated icons (built from ui/app-icon.png by `cargo tauri icon`)
 src-tauri/icons/
 
+# Trimmed SDCC, staged by scripts/stage_sdcc.py before a bundle.
+# 15 MB of GPL binaries, and different on every platform, so it is built not stored.
+src-tauri/resources/
+
 # OS and editor files
 .DS_Store
 Thumbs.db

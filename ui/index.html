@@ -13,6 +13,12 @@
       <button id="save" type="button">Save</button>
       <button id="saveas" type="button">Save as…</button>
       <span class="sep"></span>
+      <label class="field">Language
+        <select id="lang">
+          <option value="asm">Assembly</option>
+          <option value="c">C</option>
+        </select>
+      </label>
       <button id="assemble" type="button">Assemble</button>
       <button id="savehex" type="button">Save .hex</button>
       <span class="sep"></span>
@@ -44,7 +50,9 @@
         <div class="gutter" id="gutter" aria-hidden="true"></div>
         <textarea id="source" spellcheck="false"></textarea>
       </div>
+      <div class="tabs" id="tabs" hidden></div>
       <div class="output" id="output"></div>
+      <pre class="listing" id="listing" hidden></pre>
     </section>
 
     <section class="pane board-pane">

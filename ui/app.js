@@ -38,14 +38,40 @@
     "        END"
   ].join("\n");
 
+  /* The C equivalent, compiled by the bundled SDCC. Same wiring, same behaviour,
+     so the two starters can be read side by side. */
+  var STARTER_C = [
+    "/* EE 390 — new program",
+    " *",
+    " * K1 lights D1. Press Run, then hold K1 (or the 1 key).",
+    " */",
+    "#include <8052.h>",
+    "",
+    "#define K1   P3_1",
+    "#define LED1 P2_0",
+    "",
+    "void main(void)",
+    "{",
+    "    while (1) {",
+    "        LED1 = K1;      /* both are active low, so this passes it straight through */",
+    "    }",
+    "}"
+  ].join("\n");
+
   var el = {};
   ["open", "save", "saveas", "assemble", "savehex", "run", "step", "reset", "speed",
    "port", "rescan", "flash", "filename", "build-status", "source", "gutter", "output",
-   "clock", "leds", "loads", "segments", "matrix", "keypad", "regs", "buzzer", "buzz-text"]
+   "clock", "leds", "loads", "segments", "matrix", "keypad", "regs", "buzzer", "buzz-text",
+   "lang", "tabs", "listing"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
   var dirty = true, filePath = null, fileDirty = false;
+  /* "asm" or "c". Follows the open file's extension; the selector overrides it
+     so a new, unsaved program can be C. */
+  var lang = "asm";
+  /* The last C build's .rst / .map / .mem, for the listing tabs. */
+  var listings = {};
   var pressed = {};
   var keyDown = {};                 // "row,col" -> true while a keypad key is held
   var audio = null, osc = null, gain = null, audioFailed = false;
@@ -356,8 +382,8 @@
 
   function showErrors(errors) {
     el.output.innerHTML = errors.slice(0, 20).map(function (e) {
-      return "<div class='err'><button type='button' data-line='" + e.line + "'>line " + e.line +
-        "</button>" + escapeHtml(e.message) + "</div>";
+      return "<div class='" + (e.warning ? "warn" : "err") + "'><button type='button' data-line='" +
+        e.line + "'>line " + e.line + "</button>" + escapeHtml(e.message) + "</div>";
     }).join("");
   }
 
@@ -368,27 +394,61 @@
   }
 
   function title() {
-    el.filename.textContent = (filePath ? filePath.split(/[\\/]/).pop() : "untitled.asm") + (fileDirty ? " •" : "");
+    var name = filePath ? filePath.split(/[\\/]/).pop() : (lang === "c" ? "untitled.c" : "untitled.asm");
+    el.filename.textContent = name + (fileDirty ? " •" : "");
   }
 
-  function build() {
-    var res;
-    try {
-      res = Asm.assemble(el.source.value);
-    } catch (e) {
-      showErrors([{ line: 1, message: String(e && e.message || e) }]);
-      el["build-status"].textContent = "failed";
-      return null;
+  /* The .rst, .map and .mem tabs. MP3 asks students to read all three, so they are
+     part of the interface rather than files to go hunting for on disk. */
+  var TABS = [
+    { key: "messages", label: "Messages" },
+    { key: "rst", label: "Listing (.rst)" },
+    { key: "map", label: "Map (.map)" },
+    { key: "mem", label: "Memory (.mem)" }
+  ];
+  var activeTab = "messages";
+
+  function showTabs() {
+    var has = !!(listings.rst || listings.map || listings.mem);
+    el.tabs.hidden = !has;
+    if (!has) {
+      activeTab = "messages";
+      el.listing.hidden = true;
+      el.output.hidden = false;
+      return;
     }
-    if (res.errors.length) {
-      showErrors(res.errors);
-      el["build-status"].textContent = res.errors.length + " error" + (res.errors.length === 1 ? "" : "s");
-      return null;
-    }
-    built = res;
-    dirty = false;
-    var rom = new Uint8Array(0x10000).fill(0xFF);
-    Object.keys(res.code).forEach(function (a) { rom[a] = res.code[a]; });
+    el.tabs.innerHTML = TABS.map(function (t) {
+      var empty = t.key !== "messages" && !listings[t.key];
+      return "<button type='button' data-tab='" + t.key + "'" +
+        (t.key === activeTab ? " class='on'" : "") + (empty ? " disabled" : "") + ">" +
+        escapeHtml(t.label) + "</button>";
+    }).join("");
+    var showing = activeTab !== "messages";
+    el.listing.hidden = !showing;
+    el.output.hidden = showing;
+    if (showing) el.listing.textContent = listings[activeTab] || "";
+  }
+
+  function setLang(next) {
+    if (next === lang) return;
+    lang = next;
+    el.lang.value = next;
+    el.assemble.textContent = next === "c" ? "Compile" : "Assemble";
+    listings = {};
+    showTabs();
+    dirty = true;
+    title();
+    el["build-status"].textContent = "not built";
+  }
+
+  /* An opened file decides the language; ".c" is the only C extension the course uses. */
+  function langFor(path) {
+    return /\.c$/i.test(path || "") ? "c" : "asm";
+  }
+
+  /* Put a finished ROM on the board. Both languages converge here, so the
+     simulator, the registers and the run loop never learn which one produced it. */
+  function startEmu(rom) {
     emu = new EmuLib.Emu(rom);
     emu.wirePins = function (addr, latch) {
       return addr === A.P1 ? keypadPins(latch) : 0xFF;
@@ -399,10 +459,128 @@
     prevP3 = 0xFF;
     applyButtons();
     emu.markWindow();
-    el["build-status"].textContent = res.bytesUsed + " bytes";
-    say("Assembled: " + res.bytesUsed + " bytes, no errors.");
     refreshBoard();
     return emu;
+  }
+
+  function buildFailed(status, errors) {
+    built = null;
+    el["build-status"].textContent = status;
+    if (errors) showErrors(errors);
+    return null;
+  }
+
+  /* Assembly, entirely in the browser and entirely synchronous. The toolbar
+     handlers and the test page both assert straight after clicking, so this path
+     must finish before it returns. */
+  function buildAsm() {
+    var res;
+    try {
+      res = Asm.assemble(el.source.value);
+    } catch (e) {
+      return buildFailed("failed", [{ line: 1, message: String(e && e.message || e) }]);
+    }
+    if (res.errors.length) {
+      return buildFailed(res.errors.length + " error" + (res.errors.length === 1 ? "" : "s"), res.errors);
+    }
+    built = res;
+    dirty = false;
+    listings = {};
+    showTabs();
+    var rom = new Uint8Array(0x10000).fill(0xFF);
+    Object.keys(res.code).forEach(function (a) { rom[a] = res.code[a]; });
+    startEmu(rom);
+    el["build-status"].textContent = res.bytesUsed + " bytes";
+    say("Assembled: " + res.bytesUsed + " bytes, no errors.");
+    return emu;
+  }
+
+  /* C, which has to cross into Rust to reach SDCC, so it cannot be synchronous.
+     Resolves to the emulator, or null if the build failed. */
+  function buildC() {
+    if (!TAURI) {
+      return Promise.resolve(buildFailed("desktop only",
+        [{ line: 1, message: "Compiling C needs the desktop app — the browser has no compiler." }]));
+    }
+    el["build-status"].textContent = "compiling…";
+    say("Compiling with SDCC…");
+    var name = filePath ? filePath.split(/[\\/]/).pop() : "program.c";
+    return invoke("compile_c", { name: name, source: el.source.value }).then(function (res) {
+      listings = { rst: res.rst || "", map: res.map || "", mem: res.mem || "" };
+      showTabs();
+      var errors = parseSdcc(res.stderr + "\n" + res.stdout);
+      if (!res.ok) {
+        return buildFailed(errors.length ? errors.length + " error" + (errors.length === 1 ? "" : "s") : "failed",
+          errors.length ? errors : [{ line: 1, message: (res.stderr || res.stdout || "SDCC failed").trim() }]);
+      }
+      var img = EmuLib.loadHex(res.ihx);
+      built = { hex: res.ihx, bytesUsed: img.top + 1, rst: res.rst, map: res.map, mem: res.mem };
+      dirty = false;
+      startEmu(img.rom);
+      el["build-status"].textContent = built.bytesUsed + " bytes";
+      /* SDCC warns on stderr while still succeeding; those are worth showing. */
+      if (errors.length) showErrors(errors);
+      else say("Compiled: " + built.bytesUsed + " bytes, no errors.");
+      return emu;
+    }).catch(function (e) {
+      return buildFailed("failed", [{ line: 1, message: String(e && e.message || e) }]);
+    });
+  }
+
+  /* SDCC's diagnostics, all of which arrive on stderr, come in three shapes:
+       program.c:4: error 20: Undefined identifier 'foo'
+       program.c:2: warning 158: overflow in implicit constant conversion
+       program.c:6: syntax error: token -> '}' ; column 1
+     and the linker's, which name no line at all:
+       ?ASlink-Error-Could not get 1064 consecutive bytes in internal RAM for area DSEG.
+     That last one is what Mini Project 3 asks students to explain (an initialised
+     non-const array will not fit in internal RAM), so it has to reach the student
+     rather than being swallowed as an unrecognised line. */
+  function parseSdcc(text) {
+    var out = [];
+    String(text || "").split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) return;
+
+      var m = /^(?:.*[\\/])?([^\\/:]+):(\d+):\s*(error|warning|syntax error)\s*(\d+)?:?\s*(.*)$/i.exec(line);
+      if (m) {
+        var kind = m[3].toLowerCase();
+        out.push({
+          line: +m[2],
+          warning: kind === "warning",
+          message: (kind === "error" ? "" : kind + ": ") + m[5]
+        });
+        return;
+      }
+
+      var link = /^\?ASlink-(Error|Warning)-(.*)$/i.exec(line);
+      if (link) {
+        out.push({ line: 1, warning: link[1].toLowerCase() === "warning", message: link[2].trim() });
+        return;
+      }
+
+      /* Anything else that announces itself as a problem, so nothing is lost. */
+      if (/\b(error|warning)\b/i.test(line)) {
+        out.push({ line: 1, warning: /\bwarning\b/i.test(line) && !/\berror\b/i.test(line), message: line });
+      }
+    });
+    return out;
+  }
+
+  /* One entry point for "make sure the current source is on the board".
+     Assembly stays synchronous so the toolbar keeps its immediate behaviour; only
+     C defers, and only when C is selected. */
+  function build() {
+    return lang === "c" ? buildC() : Promise.resolve(buildAsm());
+  }
+
+  function whenBuilt(then) {
+    if (emu && !dirty) { then(); return; }
+    if (lang === "c") {
+      buildC().then(function (ok) { if (ok) then(); });
+      return;
+    }
+    if (buildAsm()) then();
   }
 
   function applyButtons() {
@@ -453,7 +631,7 @@
     if (!TAURI) { say("Opening files needs the desktop app.", "err"); return; }
     TAURI.dialog.open({
       multiple: false,
-      filters: [{ name: "8051 source", extensions: ["asm", "a51", "s", "txt"] }]
+      filters: [{ name: "8051 source", extensions: ["asm", "a51", "s", "c", "txt"] }]
     }).then(function (path) {
       if (!path) return;
       return invoke("read_text_file", { path: path }).then(function (text) {
@@ -462,6 +640,7 @@
         filePath = path;
         fileDirty = false;
         dirty = true;
+        setLang(langFor(path));
         gutter();
         title();
         build();
@@ -471,13 +650,14 @@
 
   function saveFile(forcePrompt) {
     if (!TAURI) { say("Saving needs the desktop app.", "err"); return Promise.resolve(); }
+    var ext = lang === "c" ? "c" : "asm";
     var pick = (!filePath || forcePrompt)
-      ? TAURI.dialog.save({ defaultPath: filePath || "program.asm",
-          filters: [{ name: "8051 source", extensions: ["asm"] }] })
+      ? TAURI.dialog.save({ defaultPath: filePath || ("program." + ext),
+          filters: [{ name: "8051 source", extensions: [ext] }] })
       : Promise.resolve(filePath);
     return pick.then(function (path) {
       if (!path) return;
-      /* Assembly files go back out with CRLF so MIDE-51 and Notepad see the lines. */
+      /* Source goes back out with CRLF so MIDE-51 and Notepad see the lines. */
       var text = el.source.value.replace(/\n/g, "\r\n");
       return invoke("write_text_file", { path: path, contents: text }).then(function () {
         filePath = path;
@@ -489,15 +669,18 @@
   }
 
   function saveHex() {
-    if ((!built || dirty) && !build()) return;
     if (!TAURI) { say("Saving needs the desktop app.", "err"); return; }
-    var suggested = (filePath || "program.asm").replace(/\.[^.\\/]+$/, "") + ".hex";
-    TAURI.dialog.save({ defaultPath: suggested, filters: [{ name: "Intel HEX", extensions: ["hex"] }] })
-      .then(function (path) {
-        if (!path) return;
-        return invoke("write_text_file", { path: path, contents: built.hex })
-          .then(function () { say("Wrote " + escapeHtml(path) + " — program it with STC-ISP."); });
-      }).catch(function (e) { say(escapeHtml(String(e && e.message || e)), "err"); });
+    whenBuilt(function () {
+      var suggested = (filePath || "program." + lang).replace(/\.[^.\\/]+$/, "") + ".hex";
+      TAURI.dialog.save({ defaultPath: suggested, filters: [{ name: "Intel HEX", extensions: ["hex"] }] })
+        .then(function (path) {
+          if (!path) return;
+          /* Written from here rather than piped through packihx: a redirect in
+             PowerShell prepends a BOM, and boards then skip the reset vector. */
+          return invoke("write_text_file", { path: path, contents: built.hex })
+            .then(function () { say("Wrote " + escapeHtml(path) + " — program it with STC-ISP."); });
+        }).catch(function (e) { say(escapeHtml(String(e && e.message || e)), "err"); });
+    });
   }
 
   function rescanPorts() {
@@ -527,18 +710,20 @@
 
   el.run.addEventListener("click", function () {
     if (running) { setRunning(false); return; }
-    if ((!emu || dirty) && !build()) return;
-    ensureAudio();
-    try { if (audio && audio.state === "suspended") audio.resume(); } catch (e) { /* ignore */ }
-    setRunning(true);
+    whenBuilt(function () {
+      ensureAudio();
+      try { if (audio && audio.state === "suspended") audio.resume(); } catch (e) { /* ignore */ }
+      setRunning(true);
+    });
   });
 
   el.step.addEventListener("click", function () {
     if (running) setRunning(false);
-    if ((!emu || dirty) && !build()) return;
-    emu.markWindow();
-    try { emu.step(); } catch (e) { showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]); }
-    refreshBoard();
+    whenBuilt(function () {
+      emu.markWindow();
+      try { emu.step(); } catch (e) { showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]); }
+      refreshBoard();
+    });
   });
 
   el.reset.addEventListener("click", function () { setRunning(false); build(); });
@@ -551,6 +736,28 @@
     el["build-status"].textContent = "edited";
   });
   el.source.addEventListener("scroll", function () { el.gutter.scrollTop = el.source.scrollTop; });
+
+  el.lang.addEventListener("change", function () {
+    var next = el.lang.value;
+    var untouched = el.source.value === STARTER || el.source.value === STARTER_C;
+    setLang(next);
+    /* Only swap the text when it is still the starter, so nobody loses work. */
+    if (untouched && !filePath) {
+      el.source.value = next === "c" ? STARTER_C : STARTER;
+      gutter();
+      fileDirty = false;
+      title();
+    }
+    setRunning(false);
+    build();
+  });
+
+  el.tabs.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("button[data-tab]");
+    if (!b || b.disabled) return;
+    activeTab = b.getAttribute("data-tab");
+    showTabs();
+  });
 
   el.output.addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest("button[data-line]");
@@ -620,8 +827,12 @@
     build: build,
     view: view,
     emu: function () { return emu; },
-    isDesktop: function () { return !!TAURI; }
+    isDesktop: function () { return !!TAURI; },
+    parseSdcc: parseSdcc,
+    setLang: setLang,
+    lang: function () { return lang; }
   };
+
 
   buildBoard();
   el.source.value = STARTER;

@@ -26,6 +26,9 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
+    "resources": [
+      "resources/sdcc/**/*"
+    ],
     "shortDescription": "8051 IDE for EE 390",
     "longDescription": "Write 8051 assembly, assemble it, run it on a simulated Puzhong 51 A2 board, and program a real board over USB.",
     "icon": [

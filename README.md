@@ -1,26 +1,40 @@
 # EE 390 IDE
 
-A small desktop IDE for the 8051 microcontrollers used in **EE 390**: write assembly, assemble it,
-run it on a simulated Puzhong 51 A2 board, and (from the next version) program a real board over USB.
+A small desktop IDE for the 8051 microcontrollers used in **EE 390**: write assembly **or C**,
+build it, run it on a simulated Puzhong 51 A2 board, and (from the next version) program a real
+board over USB.
 
-Windows, macOS and Linux. Roughly a 10 MB download, with no toolchain to install.
+Windows, macOS and Linux. About a 25 MB download, with no toolchain to install — the C compiler
+is included.
 
-> **Status: phase 1.** Editing, assembling and simulating work. Programming a real board is phase 2;
-> for now use **Save .hex** and program it with STC-ISP as usual.
+> **Status: phase 1.** Editing, building and simulating work for both languages. Programming a
+> real board is phase 2; for now use **Save .hex** and program it with STC-ISP as usual.
 
 ## Why it exists
 
-Students currently need MIDE-51 (a 2007 editor, Windows only), STC-ISP for programming, and SDCC for C.
-This replaces the first two with one tool that also runs their code without a board.
+Students currently need MIDE-51 (a 2007 editor, Windows only), STC-ISP for programming, and a
+separate SDCC install with a `build.bat` for C. This replaces the editor and the C toolchain with
+one tool that also runs their code without a board.
 
 ## What it does today
 
 - **Assembler** — Intel/ASEM-51 syntax, exactly what MIDE-51 accepts
-- **Simulator** — full instruction set, Timer 0/1, interrupts, 12T timing at 11.0592 MHz
+- **C compiler** — SDCC for the mcs51, bundled; no install, no `build.bat`, no PATH to set up.
+  Compile errors, warnings and linker errors all link back to the line that caused them, and the
+  `.map`, `.rst` and `.mem` listings are tabs rather than files to go hunting for.
+- **Simulator** — full instruction set, Timer 0/1, interrupts, 12T timing at 11.0592 MHz.
+  Assembly and C run on the same simulated board.
 - **Virtual board** — D1–D8, K1–K4 (mouse or keys 1–4), 8-digit 7-segment display, buzzer with sound
 - **Registers** — PC, A, B, SP, PSW, ports, timers, IE and R0–R7, live while it runs
-- **Files** — open and save `.asm`, export `.hex`
+- **Files** — open and save `.asm` and `.c`, export `.hex`
 - Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step
+
+Opening a `.c` file switches the IDE to C; the **Language** selector does the same for a new file.
+
+### Not yet
+
+Serial (`SBUF`/`RI`/`TI`) is not simulated, so programs that echo over the UART will appear to
+hang. There is no debugger, no serial monitor and no multi-file project support.
 
 ## Install
 
@@ -45,11 +59,16 @@ every build here checks that our copies have not drifted.
 - **Assembler tests:** every course example must assemble to the same bytes as ASEM-51 v1.3
 - **Processor tests:** every example must run identically to the Python emulator used to verify the course solutions
 
+The C compiler is [SDCC](https://sdcc.sourceforge.net/), trimmed to the mcs51 target and bundled.
+The IDE runs it as `sdcc -mmcs51 yourfile.c`, which is exactly the command the course documents, so
+the HEX is the same whether it is built here or by hand. SDCC is GPL and a separate program; the
+IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside the compiler.
+
 ```
 ui/            the app: index.html, app.js, app.css
 ui/engines/    assembler + processor, synced from the website (do not edit here)
-src-tauri/     Rust shell: window, file access, serial ports
-scripts/       sync_engines.py
+src-tauri/     Rust shell: window, file access, serial ports, the C build
+scripts/       sync_engines.py, stage_sdcc.py
 tests/         ui-test.html, a browser check of the real UI
 ```
 
@@ -62,10 +81,14 @@ see `.github/workflows/build.yml` for the exact list.
 ```sh
 cargo install tauri-cli --version "^2" --locked
 python scripts/sync_engines.py --from ../course_website   # refresh the shared engines
+python scripts/stage_sdcc.py --from /path/to/sdcc         # trim SDCC into the bundle
 cargo tauri icon ui/app-icon.png                          # generate app icons
 cargo tauri dev                                           # run it
 cargo tauri build                                         # installers in src-tauri/target/release/bundle
 ```
+
+Skip `stage_sdcc.py` and everything still builds, but C reports that the compiler is missing.
+`cargo test` in `src-tauri/` exercises the C path against whatever is staged.
 
 GitHub Actions builds all four targets on every push, and attaches installers to a release when a
 `v*` tag is pushed.
@@ -86,8 +109,12 @@ pass/fail for each check.
 - **Phase 2 — program the board.** Port the STC ISP protocol (as implemented by
   [stcgal](https://github.com/grigorig/stcgal)) to Rust, with a cold-start prompt and a baud-rate choice.
   Known quirk on our boards: erasing failed at 115200 but worked at 19200.
-- **Phase 3 — C.** Bundle SDCC, build C projects and show the listing and map files.
-- **Phase 4 — debugging.** Breakpoints, watches, a memory editor, and a serial monitor.
+- **Phase 3 — debugging.** Breakpoints, stepping by source line and a watch window, for both
+  languages. SDCC's `.rst` already maps every address to its C line, and `.map` gives the globals.
+- **Phase 4 — serial.** Simulate the UART, then a serial monitor that works against both the
+  simulator and a real board.
+- **Phase 5 — more peripherals.** The LCD1602 first, then the ADC, clock, EEPROM and IR receiver
+  the kit examples use.
 
 ## License
 
