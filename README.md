@@ -42,8 +42,7 @@ one tool that also runs their code without a board.
   hex and sends text or hex back, and names the usual mistakes: a stopped Timer 1, a baud rate that
   does not match, REN left off, bytes lost because RI was not cleared. **Connect to → Board** points
   the same monitor at a real board's COM port; it steps aside while the board is flashed.
-- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step, `F11` leave or return to
-  full screen (the IDE starts full screen)
+- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step. The IDE opens maximized.
 
 Opening a `.c` file switches the IDE to C; the **Language** selector does the same for a new file.
 

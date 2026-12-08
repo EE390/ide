@@ -1106,14 +1106,6 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); openFile(); return; }
     if (e.repeat) return;
-    /* The window opens fullscreen (tauri.conf.json), which hides its title bar: F11 is
-       the way out, and back in. */
-    if (e.key === "F11" && TAURI && TAURI.window) {
-      e.preventDefault();
-      var win = TAURI.window.getCurrentWindow();
-      win.isFullscreen().then(function (on) { return win.setFullscreen(!on); }).catch(function () {});
-      return;
-    }
     if (e.key === "F5") { e.preventDefault(); el.run.click(); return; }
     if (e.key === "F10") { e.preventDefault(); el.step.click(); return; }
     /* Typing in the editor or the serial monitor is text, not presses of K1–K4. */
