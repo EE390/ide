@@ -85,6 +85,36 @@
         </form>
       </div>
       <pre class="listing" id="listing" hidden></pre>
+      <!-- The board's modules that need a hand or have something to show beyond the
+           board pane: the remote to press, the temperature to set, the clock and the
+           EEPROM's contents. -->
+      <div class="modules-panel" id="modules-panel" hidden>
+        <section class="mod mod-ir">
+          <h4>IR remote <span class="pin">P3.2 INT0 · NEC</span></h4>
+          <div class="remote" id="remote"></div>
+          <div class="mod-note" id="ir-note">Hold a key to send repeats.</div>
+        </section>
+        <section class="mod mod-temp">
+          <h4>Thermometer <span class="pin">DS18B20 · P3.7</span></h4>
+          <div class="temp-row">
+            <input id="temp" type="range" min="-55" max="125" step="0.5" aria-label="Temperature at the DS18B20">
+            <span class="temp-val" id="temp-val"></span>
+          </div>
+          <div class="mod-note" id="temp-note"></div>
+          <h4>Clock <span class="pin">DS1302 · P3.4–P3.6</span></h4>
+          <div class="rtc-time" id="rtc-time"></div>
+          <div class="mod-note" id="rtc-note"></div>
+          <button type="button" class="mod-btn" id="rtc-set" title="Set the DS1302 to this computer's date and time">Set to PC time</button>
+        </section>
+        <section class="mod mod-eeprom">
+          <h4>EEPROM <span class="pin">AT24C02 · SDA P2.0 · SCL P2.1</span></h4>
+          <div class="eeprom-grid" id="eeprom-grid"></div>
+          <div class="mod-foot">
+            <span class="mod-note" id="eeprom-note"></span>
+            <button type="button" class="mod-btn" id="eeprom-erase" title="Set all 256 bytes to FFH, as a new chip">Erase</button>
+          </div>
+        </section>
+      </div>
     </section>
 
     <section class="pane board-pane">
@@ -221,6 +251,11 @@
   <script src="uart.js"></script>
   <script src="lcd.js"></script>
   <script src="adc.js"></script>
+  <script src="timer2.js"></script>
+  <script src="rtc.js"></script>
+  <script src="eeprom.js"></script>
+  <script src="thermo.js"></script>
+  <script src="ir.js"></script>
   <script src="editor.js"></script>
   <script src="debug.js"></script>
   <script src="monitor.js"></script>

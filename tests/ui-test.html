@@ -458,7 +458,7 @@ function start() {
       check("C build through the interface", /bytes/.test(d2.getElementById("build-status").textContent) && !!I2.debugMap(),
             d2.getElementById("build-status").textContent);
       var tabs = Array.prototype.map.call(d2.querySelectorAll("#tabs button"), function (b) { return b.textContent; });
-      check("C tabs: messages, watch and the listings", tabs.join("|") === "Messages|Watch|Listing (.rst)|Map (.map)|Memory (.mem)",
+      check("C tabs: messages, watch, modules and the listings", tabs.join("|") === "Messages|Watch|Modules|Listing (.rst)|Map (.map)|Memory (.mem)",
             tabs.join("|"));
       I2.toggleBreakpoint(7);
       check("C breakpoint on a function's opening line moves to its first statement", I2.breakpoints().join() === "9",
@@ -667,6 +667,326 @@ function start() {
       check("unwired inputs read 0", xfer(0x84, 12) === 0, xfer(0x84, 12));
       p3(1, 0, 0);
       check("DOUT is released while CS is high", ((e.rd(0xB0) >> 7) & 1) === 1);
+    })
+
+    // ---- modules: DS1302, AT24C02, DS18B20, IR remote, Timer 2 -------------------
+    .then(function () {
+      return Promise.all(["DS1302_Date_Time_to_LCD.asm", "EEPROM_to_LCD.asm"].map(function (f) {
+        return fetch("fixtures/" + f).then(function (r) { return r.text(); });
+      }));
+    })
+    .then(function (files) {
+      var I = w.EE390Ide, src = d.getElementById("source");
+      function load(text) {
+        src.value = text.replace(/\r\n?/g, NL);
+        src.dispatchEvent(new w.Event("input", { bubbles: true }));
+        d.getElementById("assemble").click();
+      }
+      function asm(lines) { load(lines.join(NL)); }
+      var Emu = w.EE390Emu;
+
+      // -- DS1302: the kit's example, verbatim: sets 2023-08-27 12:59:50, then shows the time
+      load(files[0]);
+      I.advance(1.2);
+      var shown = I.lcdText(), k;
+      check("kit DS1302 example sets and reads the clock", /^DATE 2023\/08\/27/.test(shown) && /\|TIME 12:59:5\d/.test(shown),
+            JSON.stringify(shown));
+      check("the example leaves the clock write-protected", I.rtcView().protected && !I.rtcView().halted,
+            JSON.stringify(I.rtcView()));
+      for (k = 0; k < 5; k++) I.advance(2);           // one advance stops at 4 million instructions
+      shown = I.lcdText();
+      check("the clock ticks over the hour", /\|TIME 13:00:0\d/.test(shown), JSON.stringify(shown));
+      check("Sunday is day 1", I.rtcView().dayName === "Sun", I.rtcView().dayName);
+
+      // the chip itself, bit by bit
+      var e = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF));
+      var chip = w.EE390Rtc.create(new Date(2024, 1, 28, 23, 59, 58));   // 2024-02-28, a leap year
+      var rtc = w.EE390Rtc.attach(e, chip);
+      e.wirePins = function (addr) { return addr === 0xB0 ? rtc.pins() : 0xFF; };
+      function rp3(ce, clk, io) { e.wr(0xB0, 0x8F | (io ? 0x10 : 0) | (ce ? 0x20 : 0) | (clk ? 0x40 : 0)); }
+      function rsend(b) { for (var i = 0; i < 8; i++) { var v = (b >> i) & 1; rp3(1, 0, v); rp3(1, 1, v); rp3(1, 0, v); } }
+      function rrecv() { var v = 0; for (var i = 0; i < 8; i++) { v |= ((e.rd(0xB0) >> 4) & 1) << i; rp3(1, 1, 1); rp3(1, 0, 1); } return v; }
+      function rread(cmd) { rp3(0, 0, 1); rp3(1, 0, 1); rsend(cmd); var v = rrecv(); rp3(0, 0, 1); return v; }
+      function rwrite(cmd, b) { rp3(0, 0, 1); rp3(1, 0, 1); rsend(cmd); rsend(b); rp3(0, 0, 1); }
+      check("DS1302 reads its registers in BCD", rread(0x81) === 0x58 && rread(0x83) === 0x59 && rread(0x85) === 0x23 &&
+            rread(0x87) === 0x28 && rread(0x89) === 0x02 && rread(0x8D) === 0x24,
+            [0x81, 0x83, 0x85, 0x87, 0x89, 0x8D].map(function (c) { return rread(c).toString(16); }).join(" "));
+      e.cycles += Math.round(3 / Emu.CYCLE_S);
+      check("a leap day follows 28 February 2024", rread(0x87) === 0x29 && rread(0x89) === 0x02 && rread(0x81) === 0x01,
+            [rread(0x87), rread(0x89), rread(0x81)].map(function (v) { return v.toString(16); }).join(" "));
+      rwrite(0x8E, 0x80);
+      rwrite(0x82, 0x30);
+      check("write protect blocks writes", rread(0x83) === 0x00 && rread(0x8F) === 0x80, rread(0x83).toString(16));
+      rwrite(0x8E, 0x00);
+      rwrite(0xC0, 0x5A);
+      rwrite(0x80, 0x80);                                     // CH: halt the clock
+      var before = rread(0x83);
+      e.cycles += Math.round(120 / Emu.CYCLE_S);
+      check("RAM keeps a byte; CH halts the clock", rread(0xC1) === 0x5A && rread(0x83) === before, rread(0xC1).toString(16));
+      rp3(0, 0, 1); rp3(1, 0, 1); rsend(0xBF);
+      var burst = []; for (var k = 0; k < 8; k++) burst.push(rrecv());
+      rp3(0, 0, 1);
+      check("burst read gives the clock registers in order", burst[0] === 0x80 && burst[2] === 0x00 && burst[3] === 0x29,
+            burst.map(function (v) { return v.toString(16); }).join(" "));
+      rwrite(0x84, 0x91);                                     // 12-hour mode, 11 AM
+      rwrite(0x82, 0x59); rwrite(0x80, 0x59);                 // 11:59:59, running
+      e.cycles += Math.round(1.01 / Emu.CYCLE_S);
+      check("12-hour mode turns 11:59:59 AM into 12 PM", rread(0x85) === 0xB2, rread(0x85).toString(16));
+
+      // -- AT24C02: the kit's example, verbatim, through the keypad: write A5H at 12H, read it back
+      I.eepromMem().fill(0xFF);
+      load(files[1]);
+      I.advance(1.5);
+      function key(row, col) { I.padPress(row, col, true); I.advance(0.15); I.padPress(row, col, false); I.advance(0.15); }
+      key(0, 1);                    // 2: write
+      I.advance(0.3);
+      key(0, 0); key(0, 1);         // address 12H
+      key(0, 3); key(1, 1);         // data A5H
+      I.advance(0.4);
+      check("kit EEPROM example writes through I2C", I.eepromMem()[0x12] === 0xA5 && I.eeprom().state.nacks === 0,
+            I.eepromMem()[0x12].toString(16) + ", " + I.eeprom().state.nacks + " nacks");
+      I.advance(2.5);
+      key(0, 0);                    // 1: read
+      I.advance(0.3);
+      key(0, 0); key(0, 1);         // address 12H
+      I.advance(0.3);
+      check("and reads the byte back", /A5/.test(I.lcdText()) && I.eeprom().state.lastRead.addr === 0x12,
+            JSON.stringify(I.lcdText()));
+
+      // the chip itself, bit by bit
+      e = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF));
+      var mem = new Uint8Array(256).fill(0xFF);
+      var ee = w.EE390Eeprom.attach(e, mem);
+      e.wirePins = function (addr) { return addr === 0xA0 ? ee.pins() : 0xFF; };
+      function p2(scl, sda) { e.wr(0xA0, 0xFC | (sda ? 1 : 0) | (scl ? 2 : 0)); }
+      function sda() { return e.rd(0xA0) & 1; }
+      function start() { p2(1, 1); p2(1, 0); p2(0, 0); }
+      function stop() { p2(0, 0); p2(1, 0); p2(1, 1); }
+      function wbyte(b) {
+        for (var i = 7; i >= 0; i--) { var v = (b >> i) & 1; p2(0, v); p2(1, v); p2(0, v); }
+        p2(0, 1); p2(1, 1); var ack = !sda(); p2(0, 1);
+        return ack;
+      }
+      function rbyte(ack) {
+        var v = 0;
+        p2(0, 1);
+        for (var i = 0; i < 8; i++) { p2(1, 1); v = (v << 1) | sda(); p2(0, 1); }
+        p2(0, ack ? 0 : 1); p2(1, ack ? 0 : 1); p2(0, 1);
+        return v;
+      }
+      start();
+      var acks = [wbyte(0xA0), wbyte(0x16), wbyte(0x01), wbyte(0x02), wbyte(0x03)];
+      stop();
+      check("page write: bytes wrap inside the 8-byte page", acks.every(Boolean) && mem[0x16] === 1 && mem[0x17] === 2 &&
+            mem[0x10] === 3 && mem[0x18] === 0xFF, acks.join() + " " + [mem[0x16], mem[0x17], mem[0x10], mem[0x18]].join());
+      start();
+      check("the chip ignores its address during the write cycle", !wbyte(0xA0) && ee.state.nacks === 1);
+      stop();
+      e.cycles += Math.round(0.006 / Emu.CYCLE_S);
+      mem[0x00] = 0x42;
+      start(); wbyte(0xA0); wbyte(0xFE); start(); wbyte(0xA1);
+      var seq = [rbyte(true), rbyte(true), rbyte(true), rbyte(false)];
+      stop();
+      check("random then sequential read, wrapping at 256", seq.join() === "255,255,66,255", seq.join());
+      start();
+      check("other addresses are not acknowledged", !wbyte(0xA2));
+      stop();
+      start(); wbyte(0xA0); wbyte(0x40); wbyte(0x77); start(); stop();
+      check("a write without STOP is abandoned", mem[0x40] === 0xFF);
+
+      // -- DS18B20: a 1-Wire program in assembly, timed with DJNZ loops
+      I.setTemperature(23.5);
+      asm(["DQ      EQU P3.7",
+           "        ORG 0000H",
+           "        LCALL OW_RESET",
+           "        CLR A",
+           "        RLC A",
+           "        MOV 30H, A          ; 0: a presence pulse was seen",
+           "        MOV A, #0CCH",
+           "        LCALL OW_WRITE",
+           "        MOV A, #44H",
+           "        LCALL OW_WRITE",
+           "WAITC:  LCALL OW_BIT",
+           "        JNC WAITC",
+           "        LCALL OW_RESET",
+           "        MOV A, #0CCH",
+           "        LCALL OW_WRITE",
+           "        MOV A, #0BEH",
+           "        LCALL OW_WRITE",
+           "        LCALL OW_READ",
+           "        MOV 31H, A",
+           "        LCALL OW_READ",
+           "        MOV 32H, A",
+           "        SJMP $",
+           "OW_RESET: CLR DQ",
+           "        MOV R7, #250",
+           "        DJNZ R7, $",
+           "        SETB DQ",
+           "        MOV R7, #35",
+           "        DJNZ R7, $",
+           "        MOV C, DQ",
+           "        MOV R7, #200",
+           "        DJNZ R7, $",
+           "        RET",
+           "OW_WRITE: MOV R6, #8",
+           "OWW:    RRC A",
+           "        CLR DQ",
+           "        NOP",
+           "        MOV DQ, C",
+           "        MOV R7, #30",
+           "        DJNZ R7, $",
+           "        SETB DQ",
+           "        DJNZ R6, OWW",
+           "        RET",
+           "OW_BIT: CLR DQ",
+           "        NOP",
+           "        SETB DQ",
+           "        NOP",
+           "        NOP",
+           "        MOV C, DQ",
+           "        MOV R7, #25",
+           "        DJNZ R7, $",
+           "        RET",
+           "OW_READ: MOV R6, #8",
+           "OWR:    LCALL OW_BIT",
+           "        RRC A",
+           "        DJNZ R6, OWR",
+           "        RET",
+           "        END"]);
+      I.advance(0.4);
+      var ir0 = I.emu().iram;
+      check("DS18B20 still converting after 0.4 s", I.thermo().state.conversions === 0 && ir0[0x30] === 0,
+            ir0[0x30] + " / " + I.thermo().state.conversions);
+      I.advance(0.5);
+      check("DS18B20 answers a program in assembly", ir0[0x31] === 0x78 && ir0[0x32] === 0x01,
+            ir0[0x31].toString(16) + " " + ir0[0x32].toString(16));
+
+      // the sensor itself, with exact timing
+      e = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF));
+      var temp = -10.125;
+      var th = w.EE390Thermo.attach(e, { temperature: function () { return temp; } });
+      e.wirePins = function (addr) { return addr === 0xB0 ? th.pins() : 0xFF; };
+      function us(n) { e.cycles += Math.round(n * 1e-6 / Emu.CYCLE_S); }
+      function dq(v) { e.wr(0xB0, v ? 0xFF : 0x7F); }
+      function sample() { return (e.rd(0xB0) >> 7) & 1; }
+      function owReset() { dq(0); us(500); dq(1); us(70); var p = !sample(); us(430); return p; }
+      function owWriteBit(b) { dq(0); us(b ? 3 : 65); dq(1); us(b ? 65 : 3); }
+      function owReadBit() { dq(0); us(2); dq(1); us(8); var v = sample(); us(55); return v; }
+      function owWrite(b) { for (var i = 0; i < 8; i++) owWriteBit((b >> i) & 1); }
+      function owRead() { var v = 0; for (var i = 0; i < 8; i++) v |= owReadBit() << i; return v; }
+      check("presence pulse after a reset", owReset() && sample() === 1);
+      owWrite(0x33);
+      var rom = []; for (k = 0; k < 8; k++) rom.push(owRead());
+      check("read ROM: family 28H, valid CRC", rom[0] === 0x28 && w.EE390Thermo.crc8(rom.slice(0, 7)) === rom[7],
+            rom.map(function (v) { return v.toString(16); }).join(" "));
+      owReset(); owWrite(0xCC); owWrite(0xBE);
+      var pad = []; for (k = 0; k < 9; k++) pad.push(owRead());
+      check("85 °C before the first conversion, CRC valid", pad[0] === 0x50 && pad[1] === 0x05 &&
+            w.EE390Thermo.crc8(pad.slice(0, 8)) === pad[8], pad.map(function (v) { return v.toString(16); }).join(" "));
+      owReset(); owWrite(0xCC); owWrite(0x44);
+      var busy = owReadBit();
+      us(760000);
+      var ready = owReadBit();
+      owReset(); owWrite(0xCC); owWrite(0xBE);
+      var lo = owRead(), hi = owRead();
+      check("negative temperatures in two's complement", busy === 0 && ready === 1 && lo === 0x5E && hi === 0xFF,
+            [busy, ready, lo.toString(16), hi.toString(16)].join(" "));
+      owReset(); owWrite(0xCC); owWrite(0x4E); owWrite(0x20); owWrite(0xF6); owWrite(0x1F);   // 9-bit
+      temp = 23.5625;
+      owReset(); owWrite(0xCC); owWrite(0x44); us(100000);
+      owReset(); owWrite(0xCC); owWrite(0xBE);
+      lo = owRead(); hi = owRead();
+      check("9-bit resolution converts in 94 ms and drops the low bits", ((hi << 8) | lo) === 376, ((hi << 8) | lo));
+      // search ROM, as a master with one device on the bus does it
+      owReset(); owWrite(0xF0);
+      var found = [0, 0, 0, 0, 0, 0, 0, 0], clean = true;
+      for (k = 0; k < 64; k++) {
+        var b1 = owReadBit(), b2 = owReadBit();
+        if (b1 === b2) clean = false;
+        found[k >> 3] |= b1 << (k & 7);
+        owWriteBit(b1);
+      }
+      check("search ROM finds the sensor", clean && found.join() === rom.join(), found.join());
+
+      // -- IR remote: count INT0 falling edges in a program, decode the frame in the test
+      asm(["        ORG 0000H",
+           "        LJMP MAIN",
+           "        ORG 0003H",
+           "        INC 30H",
+           "        RETI",
+           "MAIN:   MOV 30H, #0",
+           "        SETB IT0",
+           "        SETB EX0",
+           "        SETB EA",
+           "        SJMP $",
+           "        END"]);
+      I.advance(0.01);
+      I.pressIr(0x45);
+      I.releaseIr();
+      I.advance(0.1);
+      check("an IR frame is 34 falling edges on INT0", I.emu().iram[0x30] === 34, I.emu().iram[0x30]);
+      I.pressIr(0x18);
+      I.advance(0.3);
+      I.releaseIr();
+      I.advance(0.2);
+      check("holding a key sends repeat codes", I.emu().iram[0x30] === 34 + 34 + 2 * I.ir().state.repeats && I.ir().state.repeats === 2,
+            I.emu().iram[0x30] + " edges, " + I.ir().state.repeats + " repeats");
+      e = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF));
+      var irx = w.EE390Ir.attach(e);
+      irx.press(0x5E); irx.release();
+      var lows = [], highs = [], level = 1, since = e.cycles;
+      for (var t = 0; t < 90000; t++) {
+        var l = irx.pins() & 4 ? 1 : 0;
+        if (l !== level) { (level ? highs : lows).push((e.cycles - since) * Emu.CYCLE_S * 1e6); level = l; since = e.cycles; }
+        e.cycles += 1;
+      }
+      var bits = [];
+      for (k = 1; k < 33; k++) bits.push(highs[k + 1] > 1100 ? 1 : 0);
+      function byteAt(n) { var v = 0; for (var i = 0; i < 8; i++) v |= bits[n * 8 + i] << i; return v; }
+      check("NEC frame: 9 ms leader, address 00H, command and its inverse",
+            Math.abs(lows[0] - 9000) < 5 && Math.abs(highs[1] - 4500) < 5 && byteAt(0) === 0 && byteAt(1) === 0xFF &&
+            byteAt(2) === 0x5E && byteAt(3) === 0xA1, [lows[0], highs[1], byteAt(0), byteAt(1), byteAt(2), byteAt(3)].join(" "));
+      check("remote on the Modules tab", d.querySelectorAll("#remote button").length === 21);
+
+      // -- Timer 2: a 1 ms auto-reload interrupt, then the UART on Timer 2
+      asm(["        ORG 0000H",
+           "        LJMP MAIN",
+           "        ORG 002BH",
+           "        CLR TF2",
+           "        INC 30H",
+           "        RETI",
+           "MAIN:   MOV 30H, #0",
+           "        MOV RCAP2H, #0FCH   ; 65536 - 922: 1 ms",
+           "        MOV RCAP2L, #66H",
+           "        MOV TH2, #0FCH",
+           "        MOV TL2, #66H",
+           "        SETB ET2",
+           "        SETB EA",
+           "        SETB TR2",
+           "        SJMP $",
+           "        END"]);
+      I.advance(0.1);
+      check("Timer 2 auto-reload interrupts every millisecond", I.emu().iram[0x30] >= 99 && I.emu().iram[0x30] <= 100,
+            I.emu().iram[0x30]);
+      asm(["        ORG 0000H",
+           "        MOV SCON, #50H",
+           "        MOV RCAP2H, #0FFH   ; 9600 baud: 65536 - 36",
+           "        MOV RCAP2L, #0DCH",
+           "        MOV TH2, #0FFH      ; the first period too",
+           "        MOV TL2, #0DCH",
+           "        MOV T2CON, #34H     ; RCLK, TCLK, TR2",
+           "        MOV SBUF, #'A'",
+           "        JNB TI, $",
+           "        CLR TI",
+           "        MOV 30H, #1",
+           "        SJMP $",
+           "        END"]);
+      I.advance(0.0008);
+      check("one byte at 9600 baud takes about 1.04 ms", I.emu().iram[0x30] === 0);
+      I.advance(0.01);
+      var st = I.uart().status();
+      check("the UART sends on Timer 2", I.emu().iram[0x30] === 1 && Math.round(st.baud) === 9600 && /Timer 2/.test(st.clock),
+            I.emu().iram[0x30] + " / " + JSON.stringify(st));
     })
 
     .then(function () {

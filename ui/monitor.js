@@ -155,7 +155,8 @@
           ? "SBUF was written but Timer 1 is not running, so nothing is sent and TI never sets. Set TMOD to 20H and TR1 = 1."
           : "Timer 1 is not running, so the UART has no baud clock. Set TMOD to 20H and TR1 = 1.");
       }
-      if (st.clock === "timer2") warn.push("Timer 2 as the baud clock (RCLK/TCLK in T2CON) is not simulated yet; use Timer 1.");
+      if (st.clock === "timer2 stopped") warn.push("T2CON hands the UART to Timer 2 (RCLK/TCLK), but Timer 2 is not running as a timer. Set TR2, with C/T2 = 0.");
+      if (st.split) warn.push("Only one direction runs on Timer 2 (RCLK or TCLK); the other still uses Timer 1.");
       if (st.clock === "counter") warn.push("Timer 1 is counting the T1 pin (C/T = 1), so it gives no baud clock. Use TMOD = 20H.");
       if (/^Timer 1 mode [01]$/.test(st.clock)) warn.push("Timer 1 is not in auto-reload mode 2, so the baud rate will drift. Use TMOD = 20H.");
       if (st.baud && st.mode !== 0 && Math.abs(st.baud - baud()) / baud() > 0.03) {

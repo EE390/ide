@@ -320,6 +320,54 @@ body {
 .reg { display: flex; justify-content: space-between; gap: 0.3em; padding: 0.2em 0.45em; background: var(--surface); border: 1px solid var(--border); border-radius: 0.4em; font-family: var(--mono); font-size: 0.74em; white-space: nowrap; }
 .reg span:first-child { color: var(--muted); }
 
+/* Modules: a tab of the editor's bottom panel for the parts that need a hand (the IR
+   remote, the temperature) or have more to show than fits on the board. */
+.modules-panel {
+  flex: 0 0 auto; max-height: 36%; min-height: 0; overflow: auto; display: flex; flex-wrap: wrap;
+  align-items: flex-start; gap: 8px 18px; padding: 6px 12px 8px; border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+.modules-panel[hidden] { display: none; }
+.mod { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mod h4 { margin: 0; font-size: 0.95em; font-weight: 600; display: flex; gap: 0.5em; align-items: baseline; flex-wrap: wrap; }
+.mod h4:not(:first-child) { margin-top: 6px; }
+.mod .pin { font-size: 0.85em; }
+.mod-note { color: var(--muted); font-size: 0.92em; min-height: 1.2em; }
+.mod-note.warn { color: #a06a1b; }
+.mod-btn {
+  align-self: flex-start; font: inherit; padding: 2px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+}
+.mod-btn:hover { border-color: var(--accent); }
+.mod-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+/* The kit's 21-key remote: a narrow handset of round-cornered keys. */
+.remote {
+  display: grid; grid-template-columns: repeat(3, 3.2em); gap: 4px; padding: 6px;
+  border-radius: 12px; background: #1d2124; border: 1px solid #2c3437; width: max-content;
+}
+.remote button {
+  font: inherit; font-size: 0.9em; height: 1.85em; border-radius: 999px; cursor: pointer; padding: 0;
+  border: 1px solid #3a4246; background: #2a3034; color: #e6e9ea; user-select: none; touch-action: none;
+}
+.remote button.r-ch { background: #5b2b2b; border-color: #7a3a3a; }
+.remote button.down { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+.temp-row { display: flex; align-items: center; gap: 8px; }
+.temp-row input { width: 11em; accent-color: var(--accent); }
+.temp-val { font-family: var(--mono); min-width: 5.5ch; text-align: right; }
+.rtc-time { font-family: var(--mono); font-size: 1.15em; letter-spacing: 0.02em; }
+
+.eeprom-grid {
+  display: grid; grid-template-columns: auto repeat(16, 2.3ch); gap: 0 0.55ch;
+  font-family: var(--mono); font-size: 0.95em; line-height: 1.3;
+}
+.eeprom-grid .ee-addr { color: var(--muted); padding-right: 0.6ch; }
+.eeprom-grid .ee-head { color: var(--muted); }
+.eeprom-grid .ee-blank { color: var(--muted); opacity: 0.55; }
+.eeprom-grid .ee-w { color: var(--changed); font-weight: 600; }
+.eeprom-grid .ee-r { background: var(--hl-current); box-shadow: inset 0 -2px 0 var(--hl-current-edge); }
+
 /* Watch list: a tab of the editor's bottom panel, beside Messages, as in most IDEs. */
 .watch-panel {
   flex: 0 0 auto; max-height: 34%; min-height: 0; display: flex; flex-direction: column; gap: 6px;

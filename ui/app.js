@@ -86,7 +86,9 @@
    "reset", "speed", "port", "rescan", "flash", "baud", "filename", "build-status", "debug-status",
    "source", "gutter", "output", "clock", "leds", "loads", "segments", "matrix", "keypad", "regs",
    "buzzer", "buzz-text", "lang", "tabs", "listing", "chip", "chip-name", "byline",
-   "watch-panel", "watch-rows", "watch-form", "watch-input", "lcd", "lcd-note", "analog"]
+   "watch-panel", "watch-rows", "watch-form", "watch-input", "lcd", "lcd-note", "analog",
+   "modules-panel", "remote", "ir-note", "temp", "temp-val", "temp-note", "rtc-time", "rtc-note", "rtc-set",
+   "eeprom-grid", "eeprom-note", "eeprom-erase"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
@@ -149,6 +151,33 @@
      board, so they stay as they are when a new program is built. */
   var adc = null, analogEls = {};
   var analogLevels = { pot: 2048, light: 1500, ntc: 2600, ext: 0 };
+  /* The modules with a life beyond one program (see the Modules tab). The DS1302 has a
+     backup cell and the AT24C02 is non-volatile, so both carry over to the next program;
+     the EEPROM's bytes are also kept between sessions. Timer 2, the DS18B20 and the IR
+     receiver start afresh with each program, as on a board that has been power-cycled. */
+  var timer2 = null, rtc = null, eeprom = null, thermo = null, ir = null;
+  var rtcChip = window.EE390Rtc ? window.EE390Rtc.create(new Date()) : null;
+  var eepromMem = loadEeprom();
+  var temperature = 25;
+  var modulesDrawn = { ee: "", irKey: null };
+
+  function loadEeprom() {
+    var mem = new Uint8Array(256).fill(0xFF);
+    try {
+      var saved = localStorage.getItem("ee390.eeprom");
+      if (saved && /^[0-9a-f]{512}$/i.test(saved)) {
+        for (var i = 0; i < 256; i++) mem[i] = parseInt(saved.substr(i * 2, 2), 16);
+      }
+    } catch (e) { /* storage unavailable: a fresh chip each session */ }
+    return mem;
+  }
+  function saveEeprom() {
+    try {
+      localStorage.setItem("ee390.eeprom", Array.prototype.map.call(eepromMem, function (b) {
+        return (b < 16 ? "0" : "") + b.toString(16);
+      }).join(""));
+    } catch (e) { /* not kept, as above */ }
+  }
   /* The polygons sit in the DOM as a,f,b,g,e,c,d,dp; P0 carries them as
    * bit 0 = a through bit 6 = g, with bit 7 the decimal point. */
   var SEG_BIT = [0, 5, 1, 6, 4, 2, 3, 7];
@@ -428,6 +457,130 @@
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
     if (monitor) monitor.update();
     if (watch) watch.update(emu);
+    if (activeTab === "modules") drawModules();
+  }
+
+  /* ---------------------------------------------------------------- modules tab */
+
+  function setTemperature(c) {
+    temperature = Math.max(-55, Math.min(125, Math.round(+c * 2) / 2));
+    el.temp.value = temperature;
+    el["temp-val"].textContent = temperature.toFixed(1) + " °C";
+  }
+
+  function buildModules() {
+    if (window.EE390Ir) {
+      window.EE390Ir.KEYS.forEach(function (row) {
+        row.forEach(function (k) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.textContent = k[0];
+          b.className = /^CH/.test(k[0]) ? "r-ch" : "";
+          b.title = (k[2] || k[0]) + ": NEC address 00H, command " + hex2(k[1]);
+          b.setAttribute("data-code", k[1]);
+          el.remote.appendChild(b);
+        });
+      });
+      /* Down sends a frame and starts the repeats; up, or leaving the key, ends them. */
+      var downKey = null;
+      function up() {
+        if (!downKey) return;
+        downKey.classList.remove("down");
+        downKey = null;
+        if (ir) ir.release();
+      }
+      el.remote.addEventListener("pointerdown", function (e) {
+        var b = e.target.closest("button[data-code]");
+        if (!b) return;
+        e.preventDefault();
+        up();
+        downKey = b;
+        b.classList.add("down");
+        if (ir) ir.press(+b.getAttribute("data-code"));
+        modulesDrawn.irKey = +b.getAttribute("data-code");
+        drawModules();
+      });
+      ["pointerup", "pointerleave", "pointercancel"].forEach(function (t) { el.remote.addEventListener(t, up); });
+    }
+    setTemperature(temperature);
+    el.temp.addEventListener("input", function () { setTemperature(el.temp.value); drawModules(); });
+    el["rtc-set"].addEventListener("click", function () {
+      if (!rtcChip) return;
+      if (rtc) rtc.sync();
+      window.EE390Rtc.setTime(rtcChip, new Date());
+      rtcChip.regs[0] &= 0x7F;      // and running
+      drawModules();
+    });
+    el["eeprom-erase"].addEventListener("click", function () {
+      eepromMem.fill(0xFF);
+      saveEeprom();
+      modulesDrawn.ee = "";
+      drawModules();
+    });
+  }
+
+  /* The Modules tab, redrawn with the board while it is the tab on show. */
+  function drawModules() {
+    if (el["modules-panel"].hidden) return;
+    var note;
+    /* IR */
+    if (ir && ir.sending()) note = "Sending " + hex2(ir.state.last) + (ir.state.held ? ", repeats while held" : "") + "…";
+    else if (modulesDrawn.irKey !== null) note = "Last key: command " + hex2(modulesDrawn.irKey) + ".";
+    else note = "Hold a key to send repeats.";
+    if (el["ir-note"].textContent !== note) el["ir-note"].textContent = note;
+    /* DS18B20 */
+    if (thermo) {
+      var t = thermo.state;
+      note = !t.resets ? "Not used by this program."
+        : t.pending && emu && emu.cycles < t.busyUntil ? "Converting…"
+        : t.conversions ? "Last conversion: " + thermo.celsius().toFixed(4).replace(/\.?0+$/, "") + " °C (" +
+            (9 + ((t.config >> 5) & 3)) + "-bit)."
+        : "Reset seen; no conversion yet (reads 85 °C).";
+    } else note = "";
+    if (el["temp-note"].textContent !== note) el["temp-note"].textContent = note;
+    /* DS1302 */
+    if (rtcChip) {
+      if (rtc) rtc.sync();
+      var v = window.EE390Rtc.view(rtcChip);
+      var text = v.date + " " + v.dayName + " (" + v.day + ")  " + v.time;
+      if (el["rtc-time"].textContent !== text) el["rtc-time"].textContent = text;
+      var flags = [];
+      if (v.halted) flags.push("halted (CH, seconds bit 7, is set)");
+      if (v.protected) flags.push("write-protected (control register bit 7)");
+      note = flags.length ? flags.join(" · ") : "Running. Time moves with the simulator.";
+      if (el["rtc-note"].textContent !== note) el["rtc-note"].textContent = note;
+      el["rtc-note"].classList.toggle("warn", v.halted);
+    }
+    /* AT24C02 */
+    var st = eeprom ? eeprom.state : null;
+    var key = Array.prototype.join.call(eepromMem, ",") + "|" + (st && st.lastWrite ? st.lastWrite.addr + ":" + st.lastWrite.count : "") +
+      "|" + (st && st.lastRead ? st.lastRead.addr : "");
+    if (key !== modulesDrawn.ee) {
+      modulesDrawn.ee = key;
+      var w0 = st && st.lastWrite ? st.lastWrite.addr : -1, wn = st && st.lastWrite ? st.lastWrite.count : 0;
+      var page = w0 & 0xF8, written = {};
+      for (var k = 0; k < wn; k++) written[page | ((w0 + k) & 7)] = true;
+      var rd = st && st.lastRead ? st.lastRead.addr : -1;
+      var html = ["<span class='ee-addr'></span>"];
+      for (var c = 0; c < 16; c++) html.push("<span class='ee-head'>" + c.toString(16).toUpperCase() + "</span>");
+      for (var r = 0; r < 16; r++) {
+        html.push("<span class='ee-addr'>" + hex2(r * 16) + "</span>");
+        for (c = 0; c < 16; c++) {
+          var a = r * 16 + c, b = eepromMem[a];
+          var cls = (written[a] ? " ee-w" : b === 0xFF ? " ee-blank" : "") + (a === rd ? " ee-r" : "");
+          html.push("<span class='ee" + cls + "' title='" + hex2(a) + ": " + hex2(b) + " (" + b + ")'>" +
+            hex2(b).slice(0, 2) + "</span>");
+        }
+      }
+      el["eeprom-grid"].innerHTML = html.join("");
+    }
+    note = !st ? "" : eeprom.busy() ? "Writing (5 ms): the chip does not answer until it is done."
+      : st.nacks ? st.nacks + " address" + (st.nacks === 1 ? " was" : "es were") + " not acknowledged during a write cycle. Wait 5 ms after STOP."
+      : st.lastWrite ? "Wrote " + st.lastWrite.count + " byte" + (st.lastWrite.count === 1 ? "" : "s") + " at " + hex2(st.lastWrite.addr) + "."
+      : st.lastRead ? "Read " + hex2(st.lastRead.value) + " from " + hex2(st.lastRead.addr) + "."
+      : "Kept between programs and sessions.";
+    if (el["eeprom-note"].textContent !== note) el["eeprom-note"].textContent = note;
+    el["eeprom-note"].classList.toggle("warn", !!(st && st.nacks));
   }
 
   /* A custom character: five columns by eight rows from CGRAM, drawn as pixels. */
@@ -661,6 +814,7 @@
   var TABS = [
     { key: "messages", label: "Messages" },
     { key: "watch", label: "Watch" },
+    { key: "modules", label: "Modules" },
     { key: "rst", label: "Listing (.rst)", file: true },
     { key: "map", label: "Map (.map)", file: true },
     { key: "mem", label: "Memory (.mem)", file: true }
@@ -677,9 +831,11 @@
         (t.key === activeTab ? " class='on'" : "") + (empty ? " disabled" : "") + ">" +
         escapeHtml(t.label) + "</button>";
     }).join("");
-    var showing = activeTab !== "messages" && activeTab !== "watch";
+    var showing = activeTab !== "messages" && activeTab !== "watch" && activeTab !== "modules";
     el.output.hidden = activeTab !== "messages";
     el["watch-panel"].hidden = activeTab !== "watch";
+    el["modules-panel"].hidden = activeTab !== "modules";
+    if (activeTab === "modules") drawModules();
     el.listing.hidden = !showing;
     if (!showing) return;
     var text = listings[activeTab] || "";
@@ -730,12 +886,26 @@
     adc = window.EE390Adc
       ? window.EE390Adc.attach(emu, { level: function (key) { return analogLevels[key]; } })
       : null;
+    rtc = window.EE390Rtc && rtcChip ? window.EE390Rtc.attach(emu, rtcChip) : null;
+    eeprom = window.EE390Eeprom ? window.EE390Eeprom.attach(emu, eepromMem, { onWrite: saveEeprom }) : null;
+    thermo = window.EE390Thermo
+      ? window.EE390Thermo.attach(emu, { temperature: function () { return temperature; } })
+      : null;
+    ir = window.EE390Ir ? window.EE390Ir.attach(emu) : null;
+    /* Timer 2 before the UART, which wraps it to count its overflows as a baud clock. */
+    timer2 = window.EE390Timer2 ? window.EE390Timer2.attach(emu) : null;
+    /* Each module can only pull its pins low, so the pins are what all of them leave. */
     emu.wirePins = function (addr, latch) {
       if (addr === A.P1) return keypadPins(latch);
-      if (addr === A.P0 && lcd) return lcd.busPins();
-      if (addr === A.P3 && adc) return adc.pins();
+      if (addr === A.P0) return lcd ? lcd.busPins() : 0xFF;
+      if (addr === A.P2) return eeprom ? eeprom.pins() : 0xFF;
+      if (addr === A.P3) {
+        return (adc ? adc.pins() : 0xFF) & (rtc ? rtc.pins() : 0xFF) &
+               (thermo ? thermo.pins() : 0xFF) & (ir ? ir.pins() : 0xFF);
+      }
       return 0xFF;
     };
+    modulesDrawn.ee = "";
     shift595 = latch595 = 0;
     acc = null;
     now = null;
@@ -744,7 +914,7 @@
     /* The UART lives outside the shared engine (see uart.js); a new program gets a
        fresh one, and the monitor marks the restart in its log. */
     uart = window.EE390Uart
-      ? window.EE390Uart.attach(emu, { onTx: function (b, t) { if (monitor) monitor.fromSim(b, t); } })
+      ? window.EE390Uart.attach(emu, { timer2: timer2, onTx: function (b, t) { if (monitor) monitor.fromSim(b, t); } })
       : null;
     if (monitor) monitor.programStarted();
     emu.markWindow();
@@ -1485,6 +1655,18 @@
       analogLevels[key] = value;
       if (analogEls[key]) { analogEls[key].range.value = value; analogEls[key].val.textContent = value; }
     },
+    timer2: function () { return timer2; },
+    uart: function () { return uart; },
+    rtc: function () { return rtc; },
+    rtcView: function () { if (rtc) rtc.sync(); return rtcChip ? window.EE390Rtc.view(rtcChip) : null; },
+    setRtc: function (date) { if (rtc) rtc.sync(); window.EE390Rtc.setTime(rtcChip, date); },
+    eeprom: function () { return eeprom; },
+    eepromMem: function () { return eepromMem; },
+    thermo: function () { return thermo; },
+    setTemperature: function (c) { setTemperature(c); },
+    ir: function () { return ir; },
+    pressIr: function (code) { if (ir) ir.press(code); },
+    releaseIr: function () { if (ir) ir.release(); },
     lcdText: function () {
       return lcdCells.map(function (c, i) { return (i === 16 ? "|" : "") + (c.textContent || "?"); }).join("");
     }
@@ -1492,6 +1674,7 @@
 
 
   buildBoard();
+  buildModules();
   fillChips();
   if (TAURI) invoke("app_version").then(function (v) {
     el.byline.textContent = "v" + v + " · by Ibrahim Muhammed";

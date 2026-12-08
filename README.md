@@ -34,6 +34,20 @@ one tool that also runs their code without a board.
 - **ADC** — the kit's XPT2046 on P3.4–P3.7 (DIN, CS, DCLK, DOUT), driven bit by bit over SPI as
   on the board, in 12-bit or 8-bit mode. Sliders set the potentiometer (94H), light sensor
   (A4H), NTC (D4H) and external input IN3 (E4H), and the input the program last read is marked.
+- **Modules tab** — the rest of the kit, each driven bit by bit with the chip's own timing:
+  - **DS1302 clock** (I/O P3.4, CE P3.5, SCLK P3.6): BCD time and date, 12/24-hour, write protect,
+    clock halt, burst mode and the 31 bytes of RAM. It starts at the PC's time and, like the board's
+    backed-up chip, keeps its time and RAM when a new program is loaded. **Set to PC time** resets it.
+  - **AT24C02 EEPROM** (SDA P2.0, SCL P2.1): I²C at address A0H, byte and 8-byte page writes,
+    random and sequential reads, and the 5 ms write cycle during which the chip does not answer.
+    All 256 bytes are shown, and kept between programs and sessions.
+  - **DS18B20 thermometer** (DQ P3.7): 1-Wire reset, read and write slots timed in microseconds,
+    every ROM and function command, 9–12-bit conversions with their real durations, and the
+    85 °C a sensor reads before its first conversion. A slider sets the temperature.
+  - **IR remote** (P3.2, INT0): the kit's 21-key remote sends NEC frames, with repeat codes
+    while a key is held, so a decoder on INT0 sees what it would on the board.
+- **Timer 2** — the 8052's third timer: auto-reload, capture, up/down counting, the T2 and T2EX
+  pins and its interrupt at 2BH, and as the UART's baud clock (RCLK/TCLK).
 - **Registers** — PC, A, B, SP, PSW, ports, timers, IE and R0–R7, live while it runs
 - **Files** — open and save `.asm` and `.c`, export `.hex`
 - **Flash board** — pick the port, press Flash, switch the board off and on when asked. Nothing
@@ -44,8 +58,8 @@ one tool that also runs their code without a board.
 - **Editor** — syntax colours for assembly and C, and indentation that follows MIDE-51's columns
   in assembly and `{ }` levels in C. Keil C (`sbit LED = P2^0;`, `reg52.h`, `interrupt 1`) gets a
   hint with the SDCC equivalent, and **Convert Keil code to SDCC** rewrites it in one go.
-- **Serial monitor** — the UART is simulated at the real chip's timing (modes 0–3, Timer 1 baud
-  rates, SMOD, TI/RI and the serial interrupt). The monitor shows what the program sends as text or
+- **Serial monitor** — the UART is simulated at the real chip's timing (modes 0–3, Timer 1 or
+  Timer 2 baud rates, SMOD, TI/RI and the serial interrupt). The monitor shows what the program sends as text or
   hex and sends text or hex back, and names the usual mistakes: a stopped Timer 1, a baud rate that
   does not match, REN left off, bytes lost because RI was not cleared. **Connect to → Board** points
   the same monitor at a real board's COM port; it steps aside while the board is flashed.
@@ -68,8 +82,7 @@ Opening a `.c` file switches the IDE to C; the **Language** selector does the sa
 
 ### Not yet
 
-Timer 2 as a baud-rate generator is not simulated (Timer 1 is). There is no multi-file project
-support. The debugger reads C from SDCC's listing rather than from debug records, so it knows each
+There is no multi-file project support. The debugger reads C from SDCC's listing rather than from debug records, so it knows each
 variable's size but not its type: the Watch tab guesses a format from the size, and the format menu
 next to each value corrects it. Locals of `__reentrant` functions live on the stack and are not shown.
 
@@ -105,7 +118,8 @@ IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside 
 ui/            the app: index.html, app.js, app.css; editor.js (colours, indentation),
                uart.js (the simulated UART), monitor.js (the serial monitor),
                debug.js (source maps, breakpoints, stepping, the watch list),
-               lcd.js (the LCD1602), adc.js (the XPT2046 ADC)
+               lcd.js (the LCD1602), adc.js (the XPT2046 ADC), timer2.js, rtc.js (the
+               DS1302), eeprom.js (the AT24C02), thermo.js (the DS18B20), ir.js (the remote)
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
 scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
@@ -152,10 +166,10 @@ pass/fail for each check.
   but worked at 19200.
 - **Phase 3 — debugging.** Done: breakpoints, stepping by source line and a watch window, for
   both languages. C is mapped from SDCC's `.rst`, so the compiler's command line is unchanged.
-- **Phase 4 — serial.** Done: the simulated UART and a serial monitor for the simulator and real
-  boards. Still to come: Timer 2 baud rates.
-- **Phase 5 — more peripherals.** The LCD1602 and the ADC are done. Next, the clock, EEPROM and
-  IR receiver the kit examples use.
+- **Phase 4 — serial.** Done: the simulated UART, on Timer 1 or Timer 2, and a serial monitor for
+  the simulator and real boards.
+- **Phase 5 — more peripherals.** Done: the LCD1602, the ADC, the DS1302 clock, the AT24C02 EEPROM,
+  the DS18B20 thermometer and the IR remote.
 
 ## Author
 

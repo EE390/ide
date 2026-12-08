@@ -10,9 +10,10 @@
  *   mode 1  8-bit UART, 10-bit frames, clocked by Timer 1 overflows / 32 (/16 with SMOD)
  *   mode 2  9-bit UART, 11-bit frames, fosc / 64 (/32 with SMOD)
  *   mode 3  9-bit UART, 11-bit frames, Timer 1 like mode 1
- * Timer 1 overflows are counted as they happen, so a stopped timer means nothing is
- * ever sent and a program waiting on TI hangs, exactly as it would on the board.
- * Timer 2 as a baud generator (RCLK/TCLK) is not simulated, and is reported as such.
+ * In modes 1 and 3, T2CON's TCLK and RCLK hand the transmitter and the receiver
+ * (separately) to Timer 2 overflows / 16, counted by timer2.js.
+ * Overflows are counted as they happen, so a stopped timer means nothing is ever sent
+ * and a program waiting on TI hangs, exactly as it would on the board.
  */
 (function (global) {
   "use strict";
@@ -20,6 +21,7 @@
   var SCON = 0x98, SBUF = 0x99, PCON = 0x87, TMOD = 0x89, TL1 = 0x8B, TH1 = 0x8D, T2CON = 0xC8;
   var CYCLES_PER_S = 11059200 / 12;
   var TI = 0x02, RI = 0x01, REN = 0x10, RB8 = 0x04, SM2 = 0x20;
+  var RCLK = 0x20, TCLK = 0x10;
 
   function frameBits(mode) { return mode === 0 ? 8 : mode === 1 ? 10 : 11; }
 
@@ -40,7 +42,8 @@
     function scon() { return emu.sfr[SCON]; }
     function mode() { return scon() >> 6; }
     function smod() { return (emu.sfr[PCON] >> 7) & 1; }
-    function timer2Clocks() { return (emu.sfr[T2CON] & 0x30) !== 0; }
+    function timer2Clocks() { return (emu.sfr[T2CON] & (RCLK | TCLK)) !== 0; }
+    var t2 = opts.timer2 || null;
 
     /* Timer 1 overflows in the next n machine cycles, worked out before the emulator
        moves the timer, with the same rules it uses (emu8051.js tick and countUp). */
@@ -78,8 +81,8 @@
       emu.sfr[SCON] = s | RI;
     }
 
-    function advance(bits) {
-      if (u.tx) {
+    function advance(bits, rxBits) {
+      if (u.tx && bits > 0) {
         u.tx.left -= bits;
         if (u.tx.left <= 0) {
           var b = u.tx.byte;
@@ -90,8 +93,8 @@
         }
       }
       startRx();
-      if (u.rx) {
-        u.rx.left -= bits;
+      if (u.rx && rxBits > 0) {
+        u.rx.left -= rxBits;
         if (u.rx.left <= 0) finishRx();
       }
     }
@@ -111,14 +114,21 @@
     };
 
     emu.tick = function (n) {
-      var m = mode(), bits = 0;
+      var m = mode(), tx = 0, rx = 0;
       var ovf = t1Overflows(n);
       u.t1Overflows += ovf;
-      if (m === 0) bits = n;
-      else if (m === 2) bits = n * 12 * (smod() ? 2 : 1) / 64;
-      else if (!timer2Clocks()) bits = ovf / (smod() ? 16 : 32);
+      var t2Before = t2 ? t2.state.baudOverflows : 0;
       tick.call(this, n);
-      if (bits > 0) advance(bits);
+      if (m === 0) tx = rx = n;
+      else if (m === 2) tx = rx = n * 12 * (smod() ? 2 : 1) / 64;
+      else {
+        var t1Bits = ovf / (smod() ? 16 : 32);
+        var t2Bits = t2 ? (t2.state.baudOverflows - t2Before) / 16 : 0;
+        var con = emu.sfr[T2CON];
+        tx = con & TCLK ? t2Bits : t1Bits;
+        rx = con & RCLK ? t2Bits : t1Bits;
+      }
+      if (tx > 0 || rx > 0) advance(tx, rx);
       else startRx();
     };
 
@@ -132,7 +142,15 @@
       };
       if (m === 0) { st.baud = CYCLES_PER_S; st.clock = "shift register"; return st; }
       if (m === 2) { st.baud = 11059200 * (st.smod ? 2 : 1) / 64; st.clock = "fixed"; return st; }
-      if (timer2Clocks()) { st.clock = "timer2"; return st; }
+      if (timer2Clocks()) {
+        var con = emu.sfr[T2CON], b2 = t2 ? t2.baud() : null;
+        var both = (con & (RCLK | TCLK)) === (RCLK | TCLK);
+        st.clock = !b2 ? "timer2 stopped" : "Timer 2" + (both ? "" : con & TCLK ? " sends" : " receives") +
+          ", RCAP2 = " + ("000" + ((emu.sfr[0xCB] << 8) | emu.sfr[0xCA]).toString(16).toUpperCase()).slice(-4) + "H";
+        st.baud = b2;
+        st.split = !both;
+        return st;
+      }
       var runs = (tmod & 3) === 3 ? m1 !== 3 : emu.timerRuns(1);
       if (!runs || m1 === 3) { st.clock = "stopped"; return st; }
       if ((tmod >> 6) & 1) { st.clock = "counter"; return st; }
