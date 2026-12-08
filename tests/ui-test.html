@@ -31,6 +31,7 @@ function start() {
   }
   function leds() { return lit("#leds .led-glow"); }
   function status() { return d.getElementById("build-status").textContent; }
+  var NL = String.fromCharCode(10);
 
   Promise.resolve()
     .then(function () {
@@ -145,7 +146,7 @@ function start() {
       // ---- editor ------------------------------------------------------------
       var Ed = w.EE390Editor;
       var hl = d.querySelector(".code-area .hl");
-      check("coloured copy drawn behind the editor", !!hl && hl.textContent.indexOf("MAIN") >= 0,
+      check("coloured copy drawn behind the editor", !!hl && hl.textContent.indexOf(src.value) === 0,
             hl && hl.textContent.slice(0, 40));
       check("assembly coloured", /t-kw'>JB</.test(Ed.highlight("MAIN: JB K1, OFF", "asm")) &&
             /t-com'>; x</.test(Ed.highlight("NOP ; x", "asm")), Ed.highlight("MAIN: JB K1, OFF", "asm"));
@@ -167,7 +168,6 @@ function start() {
             d.getElementById("assemble").textContent);
 
       // ---- chip selection ----------------------------------------------------
-      var NL = String.fromCharCode(10);
       var chipSel = d.getElementById("chip");
       check("generic title", d.title === "8051 IDE" && !/EE 390/.test(d.querySelector(".brand").textContent),
             d.title + " / " + d.querySelector(".brand").textContent.trim());
