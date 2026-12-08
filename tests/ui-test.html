@@ -479,6 +479,119 @@ function start() {
             d2.querySelector("#listing .cur-row").textContent !== cur.textContent);
     })
 
+    // ---- LCD1602 -------------------------------------------------------------
+    .then(function () {
+      return Promise.all(["LCD_Welcom.asm", "lcd_welcome.ihx"].map(function (f) {
+        return fetch("fixtures/" + f).then(function (r) { return r.text(); });
+      }));
+    })
+    .then(function (files) {
+      var I = w.EE390Ide, src = d.getElementById("source");
+      function load(text) {
+        src.value = text;
+        src.dispatchEvent(new w.Event("input", { bubbles: true }));
+        d.getElementById("assemble").click();
+      }
+      function note() { return d.getElementById("lcd-note").textContent; }
+      var BLANK = "                ";
+
+      // the kit's own example, verbatim
+      load(files[0].replace(/\r\n?/g, NL));
+      I.advance(0.2);
+      var v = I.lcd().view();
+      check("kit LCD example shows its text", I.lcdText() === "WELCOME!        |" + BLANK && v.on && v.twoLines,
+            JSON.stringify(I.lcdText()));
+      var cells = d.querySelectorAll("#lcd .lcd-cell");
+      check("blinking cursor after the text", cells[8].classList.contains("blk") && cells[8].classList.contains("cur") &&
+            !d.getElementById("lcd").classList.contains("off"), cells[8].className);
+      check("nothing to warn about", I.lcd().state.lost === 0 && note() === "", note());
+
+      // the kit's C example, built by the bundled SDCC
+      var Emu = w.EE390Emu, e = new Emu.Emu(Emu.loadHex(files[1]).rom), l = w.EE390Lcd.attach(e);
+      e.runFor(0.2);
+      var row = l.view().rows[0].map(function (c) { return String.fromCharCode(c); }).join("");
+      check("kit LCD example in C shows its text", row === "WELCOME!        " && l.state.lost === 0, JSON.stringify(row));
+
+      // busy-flag polling, a custom character and the second line
+      load(["EN      EQU P2.7", "RS      EQU P2.6", "RW      EQU P2.5",
+            "        ORG 0000H",
+            "        MOV A, #38H", "        ACALL CMD", "        MOV A, #0CH", "        ACALL CMD",
+            "        MOV A, #01H", "        ACALL CMD",
+            "        MOV A, #40H", "        ACALL CMD",           // CGRAM, character 0
+            "        MOV R2, #8",
+            "CG:     MOV A, #1FH", "        ACALL DAT", "        DJNZ R2, CG",
+            "        MOV A, #0C3H", "        ACALL CMD",          // line 2, column 4
+            "        MOV A, #'H'", "        ACALL DAT", "        MOV A, #'i'", "        ACALL DAT",
+            "        MOV A, #00H", "        ACALL DAT",
+            "        SJMP $",
+            "WAIT:   MOV P0, #0FFH", "        CLR RS", "        SETB RW",
+            "W1:     SETB EN", "        MOV C, P0.7", "        CLR EN", "        JC W1",
+            "        CLR RW", "        RET",
+            "CMD:    ACALL WAIT", "        CLR RS", "        SJMP PUT",
+            "DAT:    ACALL WAIT", "        SETB RS",
+            "PUT:    MOV P0, A", "        SETB EN", "        CLR EN", "        RET",
+            "        END"].join(NL));
+      I.advance(0.05);
+      check("busy flag read back, so no delays needed", I.lcdText() === BLANK + "|   Hi?          " && I.lcd().state.lost === 0,
+            JSON.stringify(I.lcdText()) + ", lost " + I.lcd().state.lost);
+      var custom = d.querySelectorAll("#lcd .lcd-cell")[16 + 5].querySelectorAll("rect").length;
+      check("custom character drawn from CGRAM", custom === 40, custom + " pixels");
+      check("no cursor when not asked for", !d.querySelector("#lcd .lcd-cell.cur, #lcd .lcd-cell.blk"));
+
+      // the same writes with no waiting: a real LCD drops most of them, and so does this one
+      load(["        ORG 0000H", "        CLR P2.5", "        MOV R0, #0",
+            "        MOV DPTR, #CMDS",
+            "NEXT:   MOV A, R0", "        MOVC A, @A+DPTR", "        JZ DONE",
+            "        MOV P0, A", "        MOV C, ACC.7", "        MOV P2.6, C",   // bit 7 set: a character
+            "        SETB P2.7", "        CLR P2.7", "        INC R0", "        SJMP NEXT",
+            "DONE:   SJMP $",
+            "CMDS:   DB 38H, 0CH, 01H, 0C8H, 0C9H, 0",                        // bit 7 marks characters here
+            "        END"].join(NL));
+      I.advance(0.05);
+      check("writes sent too fast are lost, and the student is told", I.lcd().state.lost > 0 && /lost: sent while the LCD was still busy/.test(note()),
+            I.lcd().state.lost + " lost / " + note());
+
+      // display left off, one-line mode: the two usual reasons for a blank LCD
+      load(["        ORG 0000H", "        CLR P2.5", "        CLR P2.6",
+            "        MOV P0, #30H", "        SETB P2.7", "        CLR P2.7",              // 8-bit, one line
+            "        MOV R7, #0", "D:      DJNZ R7, D",
+            "        SETB P2.6", "        MOV P0, #'A'", "        SETB P2.7", "        CLR P2.7",
+            "        SJMP $", "        END"].join(NL));
+      I.advance(0.02);
+      check("display left off is named", d.getElementById("lcd").classList.contains("off") && /Display off/.test(note()) &&
+            I.lcd().view().rows[0][0] === 0x41, note());
+      load(["        ORG 0000H", "        CLR P2.5", "        CLR P2.6",
+            "        MOV P0, #0CH", "        SETB P2.7", "        CLR P2.7",
+            "        SJMP $", "        END"].join(NL));
+      I.advance(0.02);
+      check("one-line mode is named", /One-line mode/.test(note()) && !/Display off/.test(note()), note());
+
+      // 4-bit mode: the high nibble first, then the low one, on D7-D4
+      load(["        ORG 0000H", "        CLR P2.5", "        CLR P2.6",
+            "        MOV A, #20H", "        ACALL NIB", "        ACALL DELAY",             // to 4-bit (an 8-bit write)
+            "        MOV A, #20H", "        ACALL NIB", "        MOV A, #80H", "        ACALL NIB", "        ACALL DELAY",   // 28H
+            "        MOV A, #00H", "        ACALL NIB", "        MOV A, #0C0H", "        ACALL NIB", "        ACALL DELAY",  // 0CH
+            "        SETB P2.6",
+            "        MOV A, #40H", "        ACALL NIB", "        MOV A, #10H", "        ACALL NIB", "        ACALL DELAY",  // 'A'
+            "        SJMP $",
+            "NIB:    MOV P0, A", "        SETB P2.7", "        CLR P2.7", "        RET",
+            "DELAY:  MOV R6, #4", "D0:     MOV R7, #0", "D1:     DJNZ R7, D1", "        DJNZ R6, D0", "        RET",
+            "        END"].join(NL));
+      I.advance(0.05);
+      check("4-bit mode", !I.lcd().state.eightBit && I.lcd().state.twoLines && I.lcdText().charAt(0) === "A" &&
+            I.lcd().state.lost === 0, JSON.stringify(I.lcdText()));
+
+      // the display shift and the A00 font's own characters
+      var e2 = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF)), l2 = w.EE390Lcd.attach(e2);
+      function put(rs, v) { e2.cycles += 2000; e2.wr(0xA0, 0x80 | (rs ? 0x40 : 0)); e2.wr(0x80, v); e2.wr(0xA0, rs ? 0x40 : 0); }
+      put(0, 0x38); put(0, 0x0C); put(1, 0x41); put(1, 0x42); put(0, 0x1C);   // display shift right
+      var r2 = l2.view().rows[0];
+      check("display shift", r2[0] === 0x20 && r2[1] === 0x41 && r2[2] === 0x42, r2.slice(0, 4).join(","));
+      var G = w.EE390Lcd.glyph;
+      check("LCD font specials", G(0x5C) === "¥" && G(0xDF) === "°" && G(0x7E) === "→" && G(0xB1) === "ｱ" && G(0x03) === null,
+            [G(0x5C), G(0xDF), G(0x7E), G(0xB1)].join(" "));
+    })
+
     .then(function () {
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
       report();

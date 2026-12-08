@@ -27,6 +27,10 @@ one tool that also runs their code without a board.
 - **Simulator** — full instruction set, Timer 0/1, interrupts, 12T timing at 11.0592 MHz.
   Assembly and C run on the same simulated board.
 - **Virtual board** — D1–D8, K1–K4 (mouse or keys 1–4), 8-digit 7-segment display, buzzer with sound
+- **LCD 16×2** — the kit's LCD1602, wired as its examples are (data P0, RS P2.6, R/W P2.5, E P2.7).
+  It behaves like the HD44780 controller: blank until the program turns the display on, one line
+  until it sends 38H, 4-bit mode, custom characters, and the busy flag read back. Writes sent
+  faster than the controller takes them are lost, as on a real board, and the panel says so.
 - **Registers** — PC, A, B, SP, PSW, ports, timers, IE and R0–R7, live while it runs
 - **Files** — open and save `.asm` and `.c`, export `.hex`
 - **Flash board** — pick the port, press Flash, switch the board off and on when asked. Nothing
@@ -95,12 +99,13 @@ IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside 
 ```
 ui/            the app: index.html, app.js, app.css; editor.js (colours, indentation),
                uart.js (the simulated UART), monitor.js (the serial monitor),
-               debug.js (source maps, breakpoints, stepping, the watch list)
+               debug.js (source maps, breakpoints, stepping, the watch list),
+               lcd.js (the LCD1602)
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
 scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
-tests/         ui-test.html, a browser check of the real UI; fixtures/, a real SDCC build
-               it uses to check the C debugger without a compiler
+tests/         ui-test.html, a browser check of the real UI; fixtures/, real SDCC builds and
+               kit examples it runs, so C is checked without a compiler
 ```
 
 ### Building it yourself
@@ -144,8 +149,8 @@ pass/fail for each check.
   both languages. C is mapped from SDCC's `.rst`, so the compiler's command line is unchanged.
 - **Phase 4 — serial.** Done: the simulated UART and a serial monitor for the simulator and real
   boards. Still to come: Timer 2 baud rates.
-- **Phase 5 — more peripherals.** The LCD1602 first, then the ADC, clock, EEPROM and IR receiver
-  the kit examples use.
+- **Phase 5 — more peripherals.** The LCD1602 is done. Next, the ADC, clock, EEPROM and IR
+  receiver the kit examples use.
 
 ## Author
 

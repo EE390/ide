@@ -97,9 +97,16 @@
           <section class="sect sect-wide">
             <h3 class="sect-title">Displays</h3>
             <div class="sect-body displays">
-              <div class="part part-seg">
-                <div class="part-label">7-segment <span class="pin">P0 · digit select P2.2–P2.4</span></div>
-                <div class="seg-row" id="segments"></div>
+              <div class="disp-left">
+                <div class="part part-seg">
+                  <div class="part-label">7-segment <span class="pin">P0 · digit select P2.2–P2.4</span></div>
+                  <div class="seg-row" id="segments"></div>
+                </div>
+                <div class="part part-lcd">
+                  <div class="part-label">LCD 16×2 <span class="pin">P0 · RS P2.6 · R/W P2.5 · E P2.7</span></div>
+                  <div class="lcd off" id="lcd" title="LCD1602 (HD44780): data on P0, RS P2.6, R/W P2.5, E P2.7"></div>
+                  <div class="lcd-note" id="lcd-note"></div>
+                </div>
               </div>
               <div class="part part-matrix">
                 <div class="part-label">8×8 matrix <span class="pin">P0 · 595 on P3.4–P3.6</span></div>
@@ -206,6 +213,7 @@
   <script src="engines/asm8051.js"></script>
   <script src="engines/emu8051.js"></script>
   <script src="uart.js"></script>
+  <script src="lcd.js"></script>
   <script src="editor.js"></script>
   <script src="debug.js"></script>
   <script src="monitor.js"></script>

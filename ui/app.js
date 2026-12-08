@@ -86,7 +86,7 @@
    "reset", "speed", "port", "rescan", "flash", "baud", "filename", "build-status", "debug-status",
    "source", "gutter", "output", "clock", "leds", "loads", "segments", "matrix", "keypad", "regs",
    "buzzer", "buzz-text", "lang", "tabs", "listing", "chip", "chip-name", "byline",
-   "watch-panel", "watch-rows", "watch-form", "watch-input"]
+   "watch-panel", "watch-rows", "watch-form", "watch-input", "lcd", "lcd-note"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
@@ -142,7 +142,9 @@
    * the eye integrates a multiplexed display. Mirrors the website's lab.js.
    */
 
-  var segEls = [], ledEls = [], loadEls = [], pixEls = [];
+  var segEls = [], ledEls = [], loadEls = [], pixEls = [], lcdCells = [];
+  /* The LCD of the program on the board now (lcd.js), and the state last drawn. */
+  var lcd = null, lcdDrawn = -1;
   /* The polygons sit in the DOM as a,f,b,g,e,c,d,dp; P0 carries them as
    * bit 0 = a through bit 6 = g, with bit 7 the decimal point. */
   var SEG_BIT = [0, 5, 1, 6, 4, 2, 3, 7];
@@ -181,6 +183,12 @@
         '<span class="led-name">O' + (i + 1) + "</span>";
       el.loads.appendChild(o);
       loadEls.push(o.querySelector(".led-glow"));
+    }
+    for (i = 0; i < 32; i++) {
+      var cell = document.createElement("span");
+      cell.className = "lcd-cell";
+      el.lcd.appendChild(cell);
+      lcdCells.push(cell);
     }
     for (i = 0; i < 64; i++) {
       var p = document.createElement("span");
@@ -388,9 +396,52 @@
         return "<div class='reg'><span>" + r[0] + "</span><span>" + r[1] + "</span></div>";
       }).join("");
     }).join("");
+    drawLcd();
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
     if (monitor) monitor.update();
     if (watch) watch.update(emu);
+  }
+
+  /* A custom character: five columns by eight rows from CGRAM, drawn as pixels. */
+  function customGlyph(cgram, n) {
+    var rects = [];
+    for (var r = 0; r < 8; r++) {
+      var bits = cgram[n * 8 + r];
+      for (var c = 0; c < 5; c++) {
+        if (bits & (0x10 >> c)) rects.push("<rect x='" + c + "' y='" + r + "' width='0.86' height='0.86'/>");
+      }
+    }
+    return "<svg viewBox='0 0 5 8' aria-hidden='true'>" + rects.join("") + "</svg>";
+  }
+
+  /* What the LCD shows, redrawn only when the program has sent it something. The note
+     under it names the usual reasons a real LCD shows nothing, or garbage. */
+  function drawLcd() {
+    if (!lcd) return;
+    var v = lcd.view();
+    if (v.version === lcdDrawn) return;
+    lcdDrawn = v.version;
+    el.lcd.classList.toggle("off", !v.on);
+    for (var r = 0; r < 2; r++) {
+      for (var c = 0; c < 16; c++) {
+        var cell = lcdCells[r * 16 + c], code = v.rows[r][c];
+        var g = window.EE390Lcd.glyph(code);
+        var html = g === null ? customGlyph(v.cgram, code & 7) : escapeHtml(g);
+        if (cell.__html !== html) { cell.innerHTML = html; cell.__html = html; }
+        var here = !!v.cursor && v.cursor.row === r && v.cursor.col === c;
+        cell.classList.toggle("cur", here && v.underline);
+        cell.classList.toggle("blk", here && v.blink);
+      }
+    }
+    var notes = [];
+    if (v.lost) {
+      notes.push(v.lost + " write" + (v.lost === 1 ? "" : "s") + " lost: sent while the LCD was still busy. " +
+        "Wait at least 40 µs after each write, and 1.6 ms after clear (01H) or home (02H).");
+    }
+    if (v.used && !v.on) notes.push("Display off: send 0CH to turn it on (0EH adds a cursor, 0FH makes it blink).");
+    if (v.used && v.on && !v.twoLines) notes.push("One-line mode: send 38H (or 28H in 4-bit mode) to use both lines.");
+    el["lcd-note"].textContent = notes.join(" ");
+    el["lcd-note"].classList.toggle("warn", notes.length > 0);
   }
 
   /* ---------------------------------------------------------------- sound */
@@ -644,8 +695,14 @@
     stepUntil = null;
     stoppedAt = -1;
     if (watch) watch.setMap(debugMap);
+    /* The LCD (lcd.js) wraps wr before anything reads the pins, so it can drive P0 when
+       the program reads it back. */
+    lcd = window.EE390Lcd ? window.EE390Lcd.attach(emu) : null;
+    lcdDrawn = -1;
     emu.wirePins = function (addr, latch) {
-      return addr === A.P1 ? keypadPins(latch) : 0xFF;
+      if (addr === A.P1) return keypadPins(latch);
+      if (addr === A.P0 && lcd) return lcd.busPins();
+      return 0xFF;
     };
     shift595 = latch595 = 0;
     acc = null;
@@ -1357,6 +1414,7 @@
       updateSound(buzzerEdges());
       refreshBoard(lamps);
       if (reason) showStopped(reason);
+      else if (stopLine) clearStop();     // it ran on: the line marked before is no longer current
       return reason;
     },
     step: stepCommand,
@@ -1381,7 +1439,11 @@
     setChip: setChip,
     chip: function () { return chip; },
     reportedChip: reportedChip,
-    xramFromMem: xramFromMem
+    xramFromMem: xramFromMem,
+    lcd: function () { return lcd; },
+    lcdText: function () {
+      return lcdCells.map(function (c, i) { return (i === 16 ? "|" : "") + (c.textContent || "?"); }).join("");
+    }
   };
 
 

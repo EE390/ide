@@ -216,13 +216,43 @@ body {
   display: flex; gap: 1em; align-items: center; container-type: size; min-height: 0;
   --pix: clamp(0.7em, min((100cqh - 5.4em) / 8, 4.2cqw), 2.2em);
 }
-.part-seg { flex: 1 1 auto; }
-/* Same height as the matrix beside it: eight pixels, seven gaps, the padding. */
-.part-seg .seg-row { height: calc(var(--pix) * 9.54 + 1em); align-items: center; }
+/* The 7-segment display and the LCD share the left column, as tall as the matrix beside
+   it; the 7-segment takes whatever height the LCD leaves. */
+.disp-left {
+  flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; flex-direction: column; gap: 0.6em;
+}
+.part-seg { flex: 1 1 auto; min-height: 0; }
+.part-seg .seg-row { flex: 1 1 auto; min-height: 0; align-items: center; }
 .part-matrix { flex: 0 0 auto; }
 .seg-row { display: flex; justify-content: center; gap: 0.3em; padding: 0.55em 0.7em; border-radius: 0.6em; background: #14181a; border: 1px solid #2c3437; }
-.seg-digit { flex: 1 1 0; min-width: 0; max-width: calc(var(--pix) * 5.2); }
-.seg-digit svg { width: 100%; height: auto; display: block; }
+.seg-digit { flex: 1 1 0; min-width: 0; max-width: calc(var(--pix) * 5.2); height: 100%; }
+.seg-digit svg { width: 100%; height: 100%; display: block; }
+
+/* LCD1602: a yellow-green backlit panel, the same in light and dark themes because it is
+   a part on the board. Each cell is one 5x8 character. */
+.part-lcd { flex: 0 0 auto; }
+.lcd {
+  --lcd-ink: #1c2a0d; --lcd-back: #a4c639;
+  font-size: clamp(0.6em, min(var(--pix) * 1.3, 3.1cqw), 2em); align-self: flex-start;
+  display: inline-grid; grid-template-columns: repeat(16, 0.74em); grid-auto-rows: 1.2em; gap: 0.12em 0.08em;
+  padding: 0.45em 0.6em; border-radius: 0.3em; border: 0.28em solid #20261c;
+  background: var(--lcd-back); color: var(--lcd-ink); font-family: var(--mono);
+}
+.lcd-cell {
+  position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  line-height: 1; background: rgba(0, 0, 0, 0.07); border-radius: 0.06em;
+}
+.lcd-cell svg { width: 78%; height: 88%; display: block; }
+.lcd-cell svg rect { fill: currentColor; }
+.lcd.off .lcd-cell { color: transparent; }
+.lcd.off .lcd-cell::after { display: none; }
+.lcd-cell.cur::after {
+  content: ""; position: absolute; left: 10%; right: 10%; bottom: 5%; height: 9%; background: var(--lcd-ink);
+}
+.lcd-cell.blk { animation: lcd-blink 0.82s steps(1) infinite; }
+@keyframes lcd-blink { 50% { background: var(--lcd-ink); color: var(--lcd-back); } }
+.lcd-note { font-size: 0.75em; color: var(--muted); min-height: 1.2em; }
+.lcd-note.warn { color: #a06a1b; }
 .seg-digit .s { fill: #23292c; }
 .seg-digit .s.on { fill: #ff4436; }
 
