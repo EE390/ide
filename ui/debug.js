@@ -402,6 +402,89 @@
     return sp + " " + hex(v.addr, v.space === "xdata" || v.space === "code" ? 2 : 1, lang);
   }
 
+  /* ------------------------------------------------------------ registers the code uses */
+
+  function stripAsm(src) {
+    return String(src || "").split(/\r?\n/).map(function (line) {
+      var out = "", q = null;
+      for (var i = 0; i < line.length; i++) {
+        var ch = line.charAt(i);
+        if (q) { if (ch === q) q = null; out += " "; continue; }
+        if (ch === ";") break;
+        if (ch === "'" || ch === '"') { q = ch; out += " "; continue; }
+        out += ch;
+      }
+      return out;
+    }).join("\n");
+  }
+
+  function stripC(src) {
+    return String(src || "")
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
+      .replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, " ")
+      .replace(/^\s*#[^\n]*/gm, " ");       // #include <8052.h> names no register
+  }
+
+  /* The working registers, accumulator, SFRs and bits a program names, so the watch
+     list can show them without the student adding each one. Sorted the way the
+     8051 manual lists them: A, B, R0–R7, DPTR, then SFRs and bits by address. In
+     assembly a name given to one of them (K1 EQU P3.1) is shown under that name. */
+  function usedRegisters(source, lang) {
+    var A = global.EE390Asm || {}, SFR = A.SFR || {}, BIT = A.BIT || {};
+    var c = lang === "c", seen = {}, out = [], alias = {};
+    var text = c ? stripC(source) : stripAsm(source);
+
+    function sfrV(addr, where) {
+      return { space: "data", addr: addr, size: 1, where: where || "SFR " + hex(addr, 1, lang) };
+    }
+    /* What a token names, as { name, sort, v }, or null. */
+    function resolve(tok) {
+      var t = c ? tok : tok.toUpperCase(), m;
+      if (!/^[A-Z_]/i.test(t)) return null;            // a number such as 0FFH
+      if (!c) {
+        if ((m = /^R([0-7])$/.exec(t))) return { name: t, sort: 10 + +m[1], v: { regs: [+m[1]], where: "this bank" } };
+        if (t === "A" || t === "ACC") return { name: "A", sort: 0, v: sfrV(0xE0, "ACC") };
+        if (t === "DPTR") return { name: "DPTR", sort: 20, v: { space: "data", addr: 0x82, size: 2, where: "DPH:DPL" } };
+        if (t === "C" || t === "CY") return { name: "C", sort: 400 + 0xD7, v: { space: "bit", addr: 0xD7, where: "carry" } };
+        if ((m = /^(\w+)\.([0-7])$/.exec(t)) && SFR.hasOwnProperty(m[1]) && !(SFR[m[1]] & 7)) {
+          return { name: t, sort: 400 + SFR[m[1]] + +m[2], v: { space: "bit", addr: SFR[m[1]] + +m[2] } };
+        }
+      } else {
+        if ((m = /^P([0-3])_([0-7])$/.exec(t))) {
+          return { name: t, sort: 400 + SFR["P" + m[1]] + +m[2], v: { space: "bit", addr: SFR["P" + m[1]] + +m[2] } };
+        }
+        if (t === "ACC") return { name: t, sort: 0, v: sfrV(0xE0) };
+      }
+      if (t === "B") return { name: "B", sort: 1, v: sfrV(0xF0) };
+      if (SFR.hasOwnProperty(t)) return { name: t, sort: 100 + SFR[t], v: sfrV(SFR[t]) };
+      if (BIT.hasOwnProperty(t)) return { name: t, sort: 400 + BIT[t], v: { space: "bit", addr: BIT[t] } };
+      return null;
+    }
+    function add(r) {
+      if (!r || seen[r.name]) return;
+      seen[r.name] = true;
+      out.push(r);
+    }
+
+    if (!c) {
+      /* K1 EQU P3.1, LED BIT P2.0, CNT EQU R2: the line itself is not a use of P3.1. */
+      text = text.replace(/^[ \t]*([A-Za-z_?][\w?]*)[ \t]+(?:EQU|SET|BIT)[ \t]+([\w.]+)[ \t]*$/gim,
+        function (line, name, target) {
+          var r = resolve(target);
+          if (!r) return line;
+          alias[name.toUpperCase()] = { name: name, sort: r.sort + 0.5,
+            v: Object.assign({}, r.v, { where: r.name + (r.v.space === "bit" ? " · bit" : "") }) };
+          return "";
+        });
+    }
+    (text.match(c ? /\b[A-Za-z_]\w*/g : /[\w.?$]+/g) || []).forEach(function (tok) {
+      if (!c && tok.toUpperCase() === "AB") { add(resolve("A")); add(resolve("B")); return; }
+      add(!c && alias.hasOwnProperty(tok.toUpperCase()) ? alias[tok.toUpperCase()] : resolve(tok));
+    });
+    return out.sort(function (x, y) { return x.sort - y.sort; })
+      .map(function (e) { var v = e.v; v.name = e.name; return v; });
+  }
+
   var REG_NOTE = "Held in a register. SDCC hands the register to other work once the variable " +
     "is no longer needed, so the value is only the variable's while it is in use.";
 
@@ -425,6 +508,12 @@
         map.vars.forEach(function (v) {
           list.push({ key: "v:" + v.name, name: v.name, v: v, group: lang === "c" ? "Globals" : "Symbols",
                       note: v.isStatic ? "static" : "" });
+        });
+        var named = {};
+        map.vars.forEach(function (v) { named[v.name.toUpperCase()] = true; });
+        (map.used || []).forEach(function (v) {
+          if (named[v.name.toUpperCase()]) return;         // LED BIT P2.0 is already a symbol
+          list.push({ key: "r:" + v.name, name: v.name, v: v, group: "Registers" });
         });
       }
       if (func) {
@@ -474,7 +563,7 @@
       if (!list.length) {
         html.push("<tr class='empty'><td colspan='4'>" + (opts.lang() === "c"
           ? "No global variables. Locals show here while the program is inside their function."
-          : "Symbols from DATA, IDATA, XDATA and BIT show here.") + "</td></tr>");
+          : "Symbols from DATA, IDATA, XDATA and BIT, and the registers the program names, show here.") + "</td></tr>");
       }
       tbody.innerHTML = html.join("");
       rows = Array.prototype.map.call(tbody.querySelectorAll("tr[data-i]"), function (tr) {
@@ -539,6 +628,7 @@
     readBytes: readBytes,
     format: format,
     parseWatch: parseWatch,
+    usedRegisters: usedRegisters,
     attachWatch: attachWatch
   };
 })(window);

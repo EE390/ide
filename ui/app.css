@@ -188,8 +188,9 @@ body {
   font-size: clamp(9px, min(2.05cqh, 2.45cqw), 18px);
   height: 100%; padding: 0.7em;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  /* Spare height goes to the displays, which grow into it (see .displays). */
-  grid-template-rows: minmax(10em, 1fr) auto auto;
+  /* The displays grow into spare height (see .displays) up to about a third of the
+     pane; past that the outputs and inputs take it, so the displays never crowd them. */
+  grid-template-rows: minmax(10em, 32cqh) minmax(auto, 1fr) auto;
   gap: 0.7em;
 }
 .sect {
@@ -213,7 +214,7 @@ body {
    off the label above each display and the display's own padding. 4.2cqw keeps the
    matrix to about 40% of the width, so the 7-segment is never squeezed. */
 .displays {
-  display: flex; gap: 1em; align-items: center; container-type: size; min-height: 0;
+  display: flex; gap: 1em; align-items: flex-start; container-type: size; min-height: 0;
   --pix: clamp(0.7em, min((100cqh - 5.4em) / 8, 4.2cqw), 2.2em);
 }
 /* The 7-segment display and the LCD share the left column, as tall as the matrix beside
@@ -222,7 +223,7 @@ body {
   flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; flex-direction: column; gap: 0.6em;
 }
 .part-seg { flex: 1 1 auto; min-height: 0; }
-.part-seg .seg-row { flex: 1 1 auto; min-height: 0; align-items: center; }
+.part-seg .seg-row { flex: 1 1 auto; min-height: 3.2em; align-items: center; }
 .part-matrix { flex: 0 0 auto; }
 .seg-row { display: flex; justify-content: center; gap: 0.3em; padding: 0.55em 0.7em; border-radius: 0.6em; background: #14181a; border: 1px solid #2c3437; }
 .seg-digit { flex: 1 1 0; min-width: 0; max-width: calc(var(--pix) * 5.2); height: 100%; }
@@ -233,7 +234,7 @@ body {
 .part-lcd { flex: 0 0 auto; }
 .lcd {
   --lcd-ink: #1c2a0d; --lcd-back: #a4c639;
-  font-size: clamp(0.6em, min(var(--pix) * 1.3, 3.1cqw), 2em); align-self: flex-start;
+  font-size: clamp(0.6em, min(var(--pix) * 1.15, 2.8cqw), 2em); align-self: flex-start;
   display: inline-grid; grid-template-columns: repeat(16, 0.74em); grid-auto-rows: 1.2em; gap: 0.12em 0.08em;
   padding: 0.45em 0.6em; border-radius: 0.3em; border: 0.28em solid #20261c;
   background: var(--lcd-back); color: var(--lcd-ink); font-family: var(--mono);
@@ -264,7 +265,7 @@ body {
 .pix.on { background: #ff4436; box-shadow: 0 0 0.45em rgba(255, 68, 54, 0.7); }
 
 /* Outputs */
-.stack { display: flex; flex-direction: column; justify-content: center; gap: 0.7em; }
+.stack { display: flex; flex-direction: column; justify-content: space-evenly; gap: 0.7em; }
 .led-row { display: grid; grid-template-columns: repeat(8, 1.7em); justify-content: start; gap: 0.2em; }
 .led-cell { display: flex; flex-direction: column; align-items: center; gap: 0.15em; }
 .led { position: relative; width: 1.15em; height: 1.15em; border-radius: 50%;
@@ -288,7 +289,9 @@ body {
 /* The ADC's inputs: one short row per wired channel, with the code a conversion returns.
    The board's width is fixed by the window, so these share K1-K4's column rather than
    adding one. */
-.part-analog { flex: 0 0 auto; gap: 0.15em; }
+/* width 0 / min-width 100%: the ADC takes K1-K4's width rather than widening the
+   column, so its right edge lines up with K2 and K4. */
+.part-analog { flex: 0 0 auto; gap: 0.15em; width: 0; min-width: 100%; }
 .analog-grid {
   display: grid; grid-template-columns: auto minmax(2.5em, 1fr) auto; align-items: center;
   gap: 0.05em 0.45em; font-size: 0.7em;

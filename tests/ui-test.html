@@ -225,6 +225,21 @@ function start() {
       check("current line marked in the editor", !!d.querySelector('.code-area .line-mark.cur[data-line="5"]') &&
             d.querySelector('#gutter [data-line="5"]').classList.contains("cur"));
       check("watch lists DATA symbols", watched("COUNT") === "0 (00H)", watched("COUNT"));
+      var regRow = I.watchList().filter(function (r) { return r.name === "A"; })[0];
+      check("watch lists the registers the code names", !!regRow && regRow.group === "Registers" &&
+            regRow.value === "0 (00H)", JSON.stringify(regRow));
+      var D = w.EE390Debug;
+      function usedNames(text, lang) {
+        return D.usedRegisters(text, lang).map(function (v) { return v.name + (v.where ? "@" + v.where : ""); }).join(",");
+      }
+      var usedAsm = usedNames(["K1      EQU P3.1", "LED     BIT P2.0", "        MOV R0, #1", "        MUL AB",
+        "        MOV DPTR, #1234H", "        SETB TR0", "        CLR C", "        CLR LED", "        JB K1, $",
+        "        MOV P1, A    ; R7 in a comment", "        DB 'R5', 0FFH"].join(NL), "asm");
+      check("registers found in assembly, aliases by their own name",
+            usedAsm === "A@ACC,B@SFR 0F0H,R0@this bank,DPTR@DPH:DPL,P1@SFR 90H,TR0,LED@P2.0 · bit,K1@P3.1 · bit,C@carry", usedAsm);
+      var usedC = usedNames(["#include <8052.h>", "// P0 in a comment", "void main(void) {",
+        "    TMOD = 1; TR0 = 1; P1_0 = 0;", "    char *s = \"P2\";", "}"].join(NL), "c");
+      check("registers found in C", usedC === "TMOD@SFR 0x89,TR0,P1_0", usedC);
       I.step("over");
       check("step over a plain line", I.stopLine() === 6 && watched("COUNT") === "1 (01H)",
             "line " + I.stopLine() + ", COUNT " + watched("COUNT"));

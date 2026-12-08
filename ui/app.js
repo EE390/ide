@@ -788,6 +788,13 @@
     return null;
   }
 
+  /* The registers, SFRs and bits the source names, which the watch list shows
+     without being asked. */
+  function withUsed(map, source, lang) {
+    if (map) map.used = Debug.usedRegisters(source, lang);
+    return map;
+  }
+
   /* Assembly, entirely in the browser and entirely synchronous. The toolbar
      handlers and the test page both assert straight after clicking, so this path
      must finish before it returns. */
@@ -811,7 +818,7 @@
     showTabs();
     var rom = new Uint8Array(0x10000).fill(0xFF);
     Object.keys(res.code).forEach(function (a) { rom[a] = res.code[a]; });
-    startEmu(rom, Debug ? Debug.fromAsm(res) : null);
+    startEmu(rom, Debug ? withUsed(Debug.fromAsm(res), el.source.value, "asm") : null);
     el["build-status"].textContent = res.bytesUsed + " bytes";
     say("Assembled: " + res.bytesUsed + " bytes, no errors.");
     return emu;
@@ -851,7 +858,7 @@
       built = { hex: res.ihx, bytesUsed: img.top + 1, rst: res.rst, map: res.map, mem: res.mem };
       /* Edits typed while SDCC ran are not in this build. */
       dirty = el.source.value !== source;
-      startEmu(img.rom, Debug ? Debug.fromRst(res.rst) : null);
+      startEmu(img.rom, Debug ? withUsed(Debug.fromRst(res.rst), source, "c") : null);
       el["build-status"].textContent = built.bytesUsed + " bytes";
       /* SDCC warns on stderr while still succeeding; those are worth showing. */
       if (errors.length) showErrors(errors);

@@ -54,7 +54,9 @@ one tool that also runs their code without a board.
   by single instruction. Interrupt handlers that fire during a step run to completion instead of
   taking the step with them. The current line is marked in the editor and, for C, in the `.rst`
   listing. The **Watch** tab lists the program's variables: DATA, IDATA, XDATA and BIT symbols in
-  assembly; globals, statics and the current function's locals in C. Add your own (`R3`, `@R0`,
+  assembly; globals, statics and the current function's locals in C. It also lists, without being
+  asked, every register the code names: `A`, `B`, `R0`–`R7`, `DPTR`, SFRs such as `P1` or `TMOD`,
+  and bits such as `TR0` or `P1.0` (a name given with `K1 EQU P3.1` is shown as `K1`). Add your own (`R3`, `@R0`,
   `30H`, `X:0100H,4`). Values the last step changed are marked. A C local the compiler keeps in a
   register is labelled as such, because the register holds other things once the variable is no
   longer in use.
