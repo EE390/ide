@@ -129,8 +129,8 @@ fn plain(path: PathBuf) -> PathBuf {
 /// The bundled SDCC, staged by scripts/stage_sdcc.py.
 ///
 /// sdcc locates its own headers and libraries relative to the binary
-/// (bin/../include, bin/../lib/small), so the trimmed tree keeps that layout and
-/// needs no -I or -L. In a dev run the resource directory is the crate's own
+/// (bin/../include on Windows, bin/../share/sdcc/include on Linux and macOS),
+/// so the trimmed tree keeps whichever layout it came with and needs no -I or -L. In a dev run the resource directory is the crate's own
 /// resources/, which `resolve` does not cover, hence the fallback.
 fn sdcc_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let exe = if cfg!(windows) { "sdcc.exe" } else { "sdcc" };

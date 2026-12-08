@@ -33,9 +33,13 @@ DEFAULT_SRC = ROOT.parent / "instructor" / "tools" / "sdcc"
 # else has no extension.
 PROGRAMS = ["sdcc", "sdcpp", "sdas8051", "sdld"]
 
-# Header and library directories, relative to the SDCC root. sdcc finds these
-# as bin/../include and bin/../lib/small, so the layout has to be preserved.
+# Header and library directories, relative to the data root (see data_root).
+# sdcc finds these relative to its own binary, so the layout has to be preserved.
 TREES = ["include/mcs51", "lib/small"]
+
+# Where the data root can sit. Windows installs put include/ and lib/ beside bin/;
+# the Linux and macOS release tarballs use the Unix layout, share/sdcc/include.
+DATA_ROOTS = [pathlib.PurePath("."), pathlib.PurePath("share/sdcc")]
 
 LICENCES = ["COPYING", "COPYING3", "LICENSE", "COPYING.txt", "LICENSE.txt"]
 
@@ -87,17 +91,36 @@ def find_programs(src: pathlib.Path) -> list[pathlib.Path]:
     return found
 
 
+def data_root(src: pathlib.Path) -> pathlib.PurePath:
+    """The directory holding include/ and lib/, relative to the SDCC root.
+
+    sdcc was built knowing which layout it lives in, so the staged tree keeps
+    whichever one the source has rather than normalising it.
+    """
+    for rel in DATA_ROOTS:
+        if (src / rel / "include" / "mcs51").is_dir():
+            return rel
+    tried = ", ".join((rel / "include/mcs51").as_posix() for rel in DATA_ROOTS)
+    sys.exit(f"no mcs51 headers in {src} (tried {tried})\n"
+             "Is --from pointing at an SDCC installation?")
+
+
 def find_cc1(src: pathlib.Path) -> pathlib.Path:
-    """sdcpp shells out to cc1, which sits under a host/version path in libexec.
+    """sdcpp shells out to cc1, which usually sits under a host/version path in libexec.
 
     The triplet and gcc version vary by build, so glob rather than hardcode.
     Prefer the deepest match: the versioned copy is the one sdcpp looks up, and
-    some builds also leave an identical copy one level up.
+    some builds also leave an identical copy one level up. A build without a
+    libexec is searched whole, and cc1 is staged wherever that build put it.
     """
-    matches = sorted(src.glob("libexec/sdcc/**/cc1*"), key=lambda p: len(p.parts), reverse=True)
-    matches = [m for m in matches if m.is_file()]
+    def files(pattern: str) -> list[pathlib.Path]:
+        found = [m for m in src.glob(pattern)
+                 if m.is_file() and m.name in ("cc1", "cc1.exe") and "non-free" not in m.parts]
+        return sorted(found, key=lambda p: len(p.parts), reverse=True)
+
+    matches = files("libexec/sdcc/**/cc1*") or files("**/cc1*")
     if not matches:
-        sys.exit(f"no cc1 under {src / 'libexec'}\n"
+        sys.exit(f"no cc1 anywhere under {src}\n"
                  "Without it sdcpp fails with \"cannot execute 'cc1'\".")
     return matches[0]
 
@@ -145,24 +168,31 @@ def main() -> int:
     total += copy(cc1, rel)
     print(f"copied  {rel.as_posix()}")
 
+    data = data_root(src)
+
     # Top-level headers (stdint.h and friends) without the other targets' subdirectories.
-    for header in sorted((src / "include").glob("*.h")):
-        total += copy(header, pathlib.PurePath("include") / header.name)
-    print(f"copied  include/*.h")
+    headers = sorted((src / data / "include").glob("*.h"))
+    for header in headers:
+        total += copy(header, data / "include" / header.name)
+    print(f"copied  {(data / 'include').as_posix()}/*.h ({len(headers)} files)")
 
     for tree in TREES:
-        if not (src / tree).exists():
-            sys.exit(f"missing from {src}: {tree}")
-        total += copy(src / tree, pathlib.PurePath(tree))
-        print(f"copied  {tree}/")
+        if not (src / data / tree).exists():
+            sys.exit(f"missing from {src}: {(data / tree).as_posix()}")
+        total += copy(src / data / tree, data / tree)
+        print(f"copied  {(data / tree).as_posix()}/")
 
     (DEST / "NOTICE.txt").write_text(NOTICE.format(version=sdcc_version(src)), encoding="utf-8")
     print("wrote   NOTICE.txt")
 
-    found = [n for n in LICENCES if (src / n).exists()]
-    for name in found:
-        total += copy(src / name, pathlib.PurePath(name))
-        print(f"copied  {name}")
+    # Windows installs put the licence at the root; the Unix tarballs under share/.
+    found = []
+    for where in (pathlib.PurePath("."), data, data / "doc", pathlib.PurePath("share/doc/sdcc")):
+        for name in LICENCES:
+            if (src / where / name).is_file() and name not in found:
+                total += copy(src / where / name, pathlib.PurePath(name))
+                found.append(name)
+                print(f"copied  {name} (from {(where / name).as_posix()})")
 
     print(f"\n{total / 1e6:.1f} MB staged in {DEST}")
 

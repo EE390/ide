@@ -104,6 +104,7 @@ jobs:
             tar -xjf "$file" -C sdcc-install --strip-components=1
           fi
           ls sdcc-install
+          find sdcc-install -iname 'cc1*' -o -type d -name mcs51 | grep -v non-free || true
 
       - name: Stage the bundled compiler
         run: python scripts/stage_sdcc.py --from sdcc-install
