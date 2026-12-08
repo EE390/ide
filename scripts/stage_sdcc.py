@@ -159,14 +159,30 @@ def main() -> int:
         shutil.rmtree(DEST)
 
     total = 0
-    for prog in find_programs(src):
+    programs = find_programs(src)
+    for prog in programs:
         total += copy(prog, pathlib.PurePath("bin") / prog.name)
         print(f"copied  bin/{prog.name}")
 
     cc1 = find_cc1(src)
     rel = cc1.relative_to(src)
+    if rel.parts[0] != "libexec":
+        # The SDCC 4.6.0 Windows installer ships cc1.exe as bin/cc1: no libexec and
+        # no extension. sdcpp only looks under libexec/sdcc/<machine>/<version>/,
+        # so it fails with "cannot execute 'cc1'". Stage it where sdcpp looks.
+        sdcpp = next(p for p in programs if p.stem == "sdcpp")
+        ask = lambda flag: subprocess.run([str(sdcpp), flag], capture_output=True,
+                                          text=True, timeout=30).stdout.strip()
+        machine, version = ask("-dumpmachine"), ask("-dumpversion")
+        if not machine or not version:
+            sys.exit(f"cc1 is at {rel.as_posix()}, outside libexec, and {sdcpp.name} "
+                     "would not say where it looks for it")
+        name = "cc1.exe" if sdcpp.suffix == ".exe" else "cc1"
+        if name == "cc1.exe" and cc1.read_bytes()[:2] != b"MZ":
+            sys.exit(f"{rel.as_posix()} is not a Windows program")
+        rel = pathlib.PurePath("libexec", "sdcc", machine, version, name)
     total += copy(cc1, rel)
-    print(f"copied  {rel.as_posix()}")
+    print(f"copied  {cc1.relative_to(src).as_posix()} as {rel.as_posix()}")
 
     data = data_root(src)
 
