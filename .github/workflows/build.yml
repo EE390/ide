@@ -100,8 +100,12 @@ jobs:
           curl -fL --retry 3 -o "$file" "$url"
           mkdir -p sdcc-install
           if [ "${{ runner.os }}" = "Windows" ]; then
-            # The NSIS installer unpacks without running, which avoids a GUI prompt.
-            7z x -osdcc-install "$file" > /dev/null
+            # Run the installer silently (/S) into sdcc-install (/D must come last).
+            # Unpacking it with 7z instead loses NSIS's output paths: cc1.exe comes
+            # out as bin/cc1 and sdcpp then fails with "cannot execute 'cc1'".
+            exe="$(cygpath -w "$PWD/$file")"
+            dest="$(cygpath -w "$PWD/sdcc-install")"
+            pwsh -NoProfile -Command "\$p = Start-Process -FilePath '$exe' -ArgumentList '/S','/D=$dest' -Wait -PassThru; exit \$p.ExitCode"
           else
             tar -xjf "$file" -C sdcc-install --strip-components=1
           fi
