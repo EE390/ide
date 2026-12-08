@@ -100,12 +100,20 @@ jobs:
           curl -fL --retry 3 -o "$file" "$url"
           mkdir -p sdcc-install
           if [ "${{ runner.os }}" = "Windows" ]; then
-            # Run the installer silently (/S) into sdcc-install (/D must come last).
-            # Unpacking it with 7z instead loses NSIS's output paths: cc1.exe comes
-            # out as bin/cc1 and sdcpp then fails with "cannot execute 'cc1'".
+            # Run the installer silently (/S) rather than unpacking it with 7z: 7z
+            # loses NSIS's output paths, so cc1.exe came out as bin/cc1 and sdcpp
+            # failed with "cannot execute 'cc1'". The installer ignores /D and goes
+            # to Program Files, so copy the result from wherever it landed.
             exe="$(cygpath -w "$PWD/$file")"
-            dest="$(cygpath -w "$PWD/sdcc-install")"
-            pwsh -NoProfile -Command "\$p = Start-Process -FilePath '$exe' -ArgumentList '/S','/D=$dest' -Wait -PassThru; exit \$p.ExitCode"
+            pwsh -NoProfile -Command "\$p = Start-Process -FilePath '$exe' -ArgumentList '/S' -Wait -PassThru; exit \$p.ExitCode"
+            for d in "/c/Program Files/SDCC" "/c/Program Files (x86)/SDCC"; do
+              if [ -e "$d/bin/sdcc.exe" ]; then
+                echo "installed to $d"
+                cp -r "$d/." sdcc-install/
+                break
+              fi
+            done
+            [ -e sdcc-install/bin/sdcc.exe ] || { echo "SDCC installer left no bin/sdcc.exe in Program Files"; exit 1; }
           else
             tar -xjf "$file" -C sdcc-install --strip-components=1
           fi
