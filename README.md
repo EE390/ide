@@ -34,14 +34,23 @@ one tool that also runs their code without a board.
 - **Chip** — STC89C51RC, C52RC (the course board, default), C53RC, C54RD+, C55RD+, C58RD+ or
   C516RD+. The choice sets how much flash a program may use (and, for C, how much xdata), and
   after flashing the IDE warns if the board reports a different chip.
-- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step
+- **Editor** — syntax colours for assembly and C, and indentation that follows MIDE-51's columns
+  in assembly and `{ }` levels in C. Keil C (`sbit LED = P2^0;`, `reg52.h`, `interrupt 1`) gets a
+  hint with the SDCC equivalent, and **Convert Keil code to SDCC** rewrites it in one go.
+- **Serial monitor** — the UART is simulated at the real chip's timing (modes 0–3, Timer 1 baud
+  rates, SMOD, TI/RI and the serial interrupt). The monitor shows what the program sends as text or
+  hex and sends text or hex back, and names the usual mistakes: a stopped Timer 1, a baud rate that
+  does not match, REN left off, bytes lost because RI was not cleared. **Connect to → Board** points
+  the same monitor at a real board's COM port; it steps aside while the board is flashed.
+- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step, `F11` leave or return to
+  full screen (the IDE starts full screen)
 
 Opening a `.c` file switches the IDE to C; the **Language** selector does the same for a new file.
 
 ### Not yet
 
-Serial (`SBUF`/`RI`/`TI`) is not simulated, so programs that echo over the UART will appear to
-hang. There is no debugger, no serial monitor and no multi-file project support.
+Timer 2 as a baud-rate generator is not simulated (Timer 1 is). There is no debugger and no
+multi-file project support.
 
 ## Install
 
@@ -72,7 +81,8 @@ the HEX is the same whether it is built here or by hand. SDCC is GPL and a separ
 IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside the compiler.
 
 ```
-ui/            the app: index.html, app.js, app.css
+ui/            the app: index.html, app.js, app.css; editor.js (colours, indentation),
+               uart.js (the simulated UART), monitor.js (the serial monitor)
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
 scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
@@ -118,8 +128,8 @@ pass/fail for each check.
   but worked at 19200.
 - **Phase 3 — debugging.** Breakpoints, stepping by source line and a watch window, for both
   languages. SDCC's `.rst` already maps every address to its C line, and `.map` gives the globals.
-- **Phase 4 — serial.** Simulate the UART, then a serial monitor that works against both the
-  simulator and a real board.
+- **Phase 4 — serial.** Done: the simulated UART and a serial monitor for the simulator and real
+  boards. Still to come: Timer 2 baud rates.
 - **Phase 5 — more peripherals.** The LCD1602 first, then the ADC, clock, EEPROM and IR receiver
   the kit examples use.
 

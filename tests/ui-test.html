@@ -102,6 +102,58 @@ function start() {
       // The const/DSEG failure is a graded MP3 question, so it must survive parsing.
       check("linker errors kept", /consecutive bytes in internal RAM/.test(diag[3].message), diag[3].message);
 
+      // The preprocessor reports gcc-style, with a column: a Keil header is the usual cause.
+      var pp = w.EE390Ide.parseSdcc([
+        "e4.c:2:10: fatal error: reg52.h: No such file or directory",
+        "C:\\sdcc\\include\\mcs51\\8052.h:40: warning 1: from inside a header"
+      ].join(String.fromCharCode(10)));
+      check("preprocessor errors keep their line", pp.length === 2 && pp[0].line === 2 && !pp[0].warning &&
+            /reg52\.h/.test(pp[0].message), JSON.stringify(pp[0]));
+      check("header problems not pinned to the student's line", pp[1].line === 1 && /8052\.h:40/.test(pp[1].message),
+            JSON.stringify(pp[1]));
+
+      // The preprocessor echoes source under each message; those lines are not messages.
+      var echo = w.EE390Ide.parseSdcc(["reg51.h:33:2: warning: #warning Falling back to include <8052.h>",
+        "   33 | #warning Falling back to include <8052.h>", "      |  ^~~~~~~"].join(String.fromCharCode(10)));
+      check("echoed source lines dropped", echo.length === 1, JSON.stringify(echo));
+
+      // Keil C from vendor examples: each line gets its SDCC replacement.
+      var kh = w.EE390Ide.keilHints(["#include <reg52.h>", "sbit SW = P1^0;", "sbit OVF = PSW^2;"].join(String.fromCharCode(10)));
+      check("Keil hints offered", kh.length === 3 && /#define SW P1_0$/.test(kh[1].message) &&
+            /__sbit __at \(0xD2\) OVF;$/.test(kh[2].message), JSON.stringify(kh));
+      var conv = w.EE390Ide.keilConvert(["#include <reg52.h>", "sbit LED1 = P2^0; // D1",
+        "void isr(void) interrupt 1 using 2 {}"].join(String.fromCharCode(10)));
+      check("Keil code converted in one go", conv === ["#include <8052.h>", "#define LED1 P2_0 // D1",
+        "void isr(void) __interrupt(1) __using(2) {}"].join(String.fromCharCode(10)), conv);
+
+      // ---- UART --------------------------------------------------------------
+      // 9600 baud from Timer 1 (TH1 = FDH): "Hi" must take two 10-bit frames.
+      var r = w.EE390Asm.assemble(["        MOV TMOD,#20H", "        MOV TH1,#0FDH", "        MOV TL1,#0FDH",
+        "        MOV SCON,#50H", "        SETB TR1", "        MOV SBUF,#'H'", "        JNB TI,$", "        CLR TI",
+        "        MOV SBUF,#'i'", "        JNB TI,$", "        SJMP $", "        END"].join(NL));
+      var rom = new Uint8Array(0x10000).fill(0xFF);
+      Object.keys(r.code).forEach(function (a) { rom[a] = r.code[a]; });
+      var ue = new w.EE390Emu.Emu(rom), got = [];
+      var ua = w.EE390Uart.attach(ue, { onTx: function (b, t) { got.push([b, t]); } });
+      ue.runFor(0.01);
+      check("UART sends at the programmed baud", got.length === 2 && got[1][0] === 0x69 &&
+            Math.abs(got[0][1] - 10 / 9600) < 0.00015, JSON.stringify(got));
+      check("UART status read from SCON/TH1", Math.round(ua.status().baud) === 9600 && ua.status().mode === 1,
+            JSON.stringify(ua.status()));
+      check("serial monitor present", !!d.getElementById("serial") && !!d.getElementById("ser-log"));
+
+      // ---- editor ------------------------------------------------------------
+      var Ed = w.EE390Editor;
+      var hl = d.querySelector(".code-area .hl");
+      check("coloured copy drawn behind the editor", !!hl && hl.textContent.indexOf("MAIN") >= 0,
+            hl && hl.textContent.slice(0, 40));
+      check("assembly coloured", /t-kw'>JB</.test(Ed.highlight("MAIN: JB K1, OFF", "asm")) &&
+            /t-com'>; x</.test(Ed.highlight("NOP ; x", "asm")), Ed.highlight("MAIN: JB K1, OFF", "asm"));
+      check("C coloured", /t-type'>void</.test(Ed.highlight("void main(void) {}", "c")) &&
+            /t-sfr'>P2_0</.test(Ed.highlight("P2_0 = 1;", "c")), Ed.highlight("void main(void) {}", "c"));
+      check("assembly indents under the instruction", Ed.newLineIndent("MAIN:   JB K1, OFF", "asm") === "        ");
+      check("C indents after {", Ed.newLineIndent("void main(void) {", "c") === "    ");
+
       w.EE390Ide.setLang("c");
       check("C starter offered", w.EE390Ide.lang() === "c" && /Compile/.test(d.getElementById("assemble").textContent),
             d.getElementById("assemble").textContent);

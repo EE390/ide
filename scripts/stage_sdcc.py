@@ -35,13 +35,15 @@ PROGRAMS = ["sdcc", "sdcpp", "sdas8051", "sdld"]
 
 # Header and library directories, relative to the data root (see data_root).
 # sdcc finds these relative to its own binary, so the layout has to be preserved.
-TREES = ["include/mcs51", "lib/small"]
+# include/asm/mcs51 holds features.h, which sdcc-lib.h pulls in for every standard
+# header: without it, #include <stdio.h> (or string.h, stdlib.h) fails to compile.
+TREES = ["include/mcs51", "include/asm/mcs51", "include/asm/default", "lib/small"]
 
 # Where the data root can sit. Windows installs put include/ and lib/ beside bin/;
 # the Linux and macOS release tarballs use the Unix layout, share/sdcc/include.
 DATA_ROOTS = [pathlib.PurePath("."), pathlib.PurePath("share/sdcc")]
 
-LICENCES = ["COPYING", "COPYING3", "LICENSE", "COPYING.txt", "LICENSE.txt"]
+LICENCES = ["COPYING", "COPYING3", "LICENSE", "COPYING.txt", "COPYING3.txt", "LICENSE.txt"]
 
 NOTICE = """\
 The 8051 IDE bundles SDCC, the Small Device C Compiler, to build C programs for

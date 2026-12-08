@@ -95,10 +95,26 @@
   var lang = "asm";
   /* The last C build's .rst / .map / .mem, for the listing tabs. */
   var listings = {};
+  /* Bumped by every build, so a C build that finishes after a newer one started is ignored. */
+  var buildGen = 0;
   var pressed = {};
   var keyDown = {};                 // "row,col" -> true while a keypad key is held
   var audio = null, osc = null, gain = null, audioFailed = false;
   var chip = chipNamed(DEFAULT_CHIP);
+  /* Colours and indentation (editor.js); it reads the language as it changes. */
+  var editor = window.EE390Editor
+    ? window.EE390Editor.attach(el.source, { lang: function () { return lang; } })
+    : null;
+  /* The simulated UART of the program on the board now, and the serial monitor. */
+  var uart = null;
+  var monitor = window.EE390Monitor ? window.EE390Monitor.attach({
+    invoke: invoke,
+    listen: TAURI && TAURI.event ? TAURI.event.listen : null,
+    uart: function () { return uart; },
+    running: function () { return running; },
+    simTime: function () { return emu ? emu.time() : 0; },
+    port: function () { return el.port.value; }
+  }) : null;
 
   /* ---------------------------------------------------------------- board
    *
@@ -342,17 +358,20 @@
       ["P0", hex2(emu.rd(A.P0))], ["P1", hex2(emu.rd(A.P1))], ["P2", hex2(emu.rd(A.P2))],
       ["P3", hex2(emu.rd(A.P3))], ["TMOD", hex2(emu.sfr[A.TMOD])], ["TCON", hex2(emu.sfr[A.TCON])],
       ["TH0", hex2(emu.sfr[A.TH0])], ["TL0", hex2(emu.sfr[A.TL0])], ["TH1", hex2(emu.sfr[A.TH1])],
-      ["TL1", hex2(emu.sfr[A.TL1])], ["IE", hex2(emu.sfr[A.IE])]];
+      ["TL1", hex2(emu.sfr[A.TL1])], ["IE", hex2(emu.sfr[A.IE])],
+      /* SBUF here is the byte last received, which is what MOV A,SBUF reads. */
+      ["SCON", hex2(emu.sfr[A.SCON])], ["SBUF", hex2(emu.rd(0x99))], ["PCON", hex2(emu.sfr[0x87])]];
     for (i = 0; i < 8; i++) rows.push(["R" + i, hex2(emu.rget(i))]);
     // One line per group on a shared grid, so the cells line up down the panel;
     // .reg-group is pinned to column 1, which starts each group on a new line.
-    var groups = [["Core", 0, 5], ["Ports", 5, 9], ["Timers", 9, 16], ["Bank", 16, 24]];
+    var groups = [["Core", 0, 5], ["Ports", 5, 9], ["Timers", 9, 16], ["Serial", 16, 19], ["Bank", 19, 27]];
     el.regs.innerHTML = groups.map(function (g) {
       return "<span class='reg-group'>" + g[0] + "</span>" + rows.slice(g[1], g[2]).map(function (r) {
         return "<div class='reg'><span>" + r[0] + "</span><span>" + r[1] + "</span></div>";
       }).join("");
     }).join("");
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
+    if (monitor) monitor.update();
   }
 
   /* ---------------------------------------------------------------- sound */
@@ -403,6 +422,8 @@
     var n = el.source.value.split("\n").length, out = [];
     for (var i = 1; i <= n; i++) out.push(i);
     el.gutter.textContent = out.join("\n");
+    /* Every change of the text, typed or loaded, comes through here. */
+    if (editor) editor.refresh();
   }
 
   function say(html, cls) {
@@ -410,8 +431,12 @@
   }
 
   function showErrors(errors) {
-    el.output.innerHTML = errors.slice(0, 20).map(function (e) {
-      return "<div class='" + (e.warning ? "warn" : "err") + "'><button type='button' data-line='" +
+    var keil = errors.some(function (e) { return e.hint; });
+    el.output.innerHTML = (keil
+      ? "<div class='hint fix'><button type='button' data-fix='keil'>Convert Keil code to SDCC</button>" +
+        "rewrites the lines below, then compiles (Ctrl+Z undoes it)</div>"
+      : "") + errors.slice(0, 20).map(function (e) {
+      return "<div class='" + (e.hint ? "hint" : e.warning ? "warn" : "err") + "'><button type='button' data-line='" +
         e.line + "'>line " + e.line + "</button>" + escapeHtml(e.message) + "</div>";
     }).join("");
   }
@@ -462,6 +487,7 @@
     if (next === lang) return;
     lang = next;
     el.lang.value = next;
+    if (editor) editor.refresh();
     el.assemble.textContent = next === "c" ? "Compile" : "Assemble";
     listings = {};
     showTabs();
@@ -487,6 +513,12 @@
     now = null;
     prevP3 = 0xFF;
     applyButtons();
+    /* The UART lives outside the shared engine (see uart.js); a new program gets a
+       fresh one, and the monitor marks the restart in its log. */
+    uart = window.EE390Uart
+      ? window.EE390Uart.attach(emu, { onTx: function (b, t) { if (monitor) monitor.fromSim(b, t); } })
+      : null;
+    if (monitor) monitor.programStarted();
     emu.markWindow();
     refreshBoard();
     return emu;
@@ -527,6 +559,7 @@
      handlers and the test page both assert straight after clicking, so this path
      must finish before it returns. */
   function buildAsm() {
+    buildGen++;               // a C build still in flight is now out of date
     var res;
     try {
       res = Asm.assemble(el.source.value);
@@ -558,22 +591,33 @@
       return Promise.resolve(buildFailed("desktop only",
         [{ line: 1, message: "Compiling C needs the desktop app — the browser has no compiler." }]));
     }
+    var gen = ++buildGen;
+    var source = el.source.value;
     el["build-status"].textContent = "compiling…";
     say("Compiling with SDCC…");
     var name = filePath ? filePath.split(/[\\/]/).pop() : "program.c";
-    return invoke("compile_c", { name: name, source: el.source.value }).then(function (res) {
+    return invoke("compile_c", { name: name, source: source }).then(function (res) {
+      /* A later build (another click, a language or chip change) owns the board now;
+         this result would put an out-of-date program on it. */
+      if (gen !== buildGen || lang !== "c") return null;
       listings = { rst: res.rst || "", map: res.map || "", mem: res.mem || "" };
       showTabs();
       var errors = parseSdcc(res.stderr + "\n" + res.stdout);
+      /* Keil hints go first: they name the fix the compiler's own messages only imply. */
+      if (errors.length) errors = keilHints(source).concat(errors);
       if (!res.ok) {
-        return buildFailed(errors.length ? errors.length + " error" + (errors.length === 1 ? "" : "s") : "failed",
-          errors.length ? errors : [{ line: 1, message: (res.stderr || res.stdout || "SDCC failed").trim() }]);
+        var n = errors.filter(function (e) { return !e.warning && !e.hint; }).length;
+        /* Warnings alone never fail a build, so if nothing parsed as an error, show
+           SDCC's own words as well rather than a list that only holds warnings. */
+        if (!n) errors.push({ line: 1, message: (res.stderr || res.stdout || "SDCC failed").trim() });
+        return buildFailed(n ? n + " error" + (n === 1 ? "" : "s") : "failed", errors);
       }
       var img = EmuLib.loadHex(res.ihx);
       var tooBig = fitErrors(img.top, xramFromMem(res.mem));
       if (tooBig.length) return buildFailed("too big for " + chip.name, tooBig);
       built = { hex: res.ihx, bytesUsed: img.top + 1, rst: res.rst, map: res.map, mem: res.mem };
-      dirty = false;
+      /* Edits typed while SDCC ran are not in this build. */
+      dirty = el.source.value !== source;
       startEmu(img.rom);
       el["build-status"].textContent = built.bytesUsed + " bytes";
       /* SDCC warns on stderr while still succeeding; those are worth showing. */
@@ -581,6 +625,7 @@
       else say("Compiled: " + built.bytesUsed + " bytes, no errors.");
       return emu;
     }).catch(function (e) {
+      if (gen !== buildGen) return null;
       return buildFailed("failed", [{ line: 1, message: String(e && e.message || e) }]);
     });
   }
@@ -599,14 +644,26 @@
     String(text || "").split(/\r?\n/).forEach(function (raw) {
       var line = raw.trim();
       if (!line) return;
+      /* sdcc's note that the preprocessor failed; the preprocessor's own line says why. */
+      if (/^subprocess error \d+$/i.test(line)) return;
+      /* The preprocessor echoes the offending source under each message ("32 | #warning …",
+         "| ^~~~~~~") and says where a header came from; neither is a problem of its own. */
+      if (/^\d*\s*\|/.test(line) || /^In file included from /.test(line) || /^from .*:\d+[:,]$/.test(line)) return;
 
-      var m = /^(?:.*[\\/])?([^\\/:]+):(\d+):\s*(error|warning|syntax error)\s*(\d+)?:?\s*(.*)$/i.exec(line);
+      /* The preprocessor reports gcc-style, with a column and sometimes "fatal":
+           program.c:2:10: fatal error: reg52.h: No such file or directory */
+      var m = /^(?:.*[\\/])?([^\\/:]+):(\d+)(?::\d+)?:\s*(?:fatal\s+)?(error|warning|syntax error)\s*(\d+)?:?\s*(.*)$/i.exec(line);
       if (m) {
         var kind = m[3].toLowerCase();
+        /* "#warning Falling back…" is the header's own text; the label already says warning. */
+        var text = m[5].replace(/^#(warning|error)\s+/i, "");
+        var message = (kind === "error" ? "" : kind + ": ") + text;
+        /* A problem inside a header is not at that line of the student's file. */
+        var inHeader = /\.h$/i.test(m[1]);
         out.push({
-          line: +m[2],
+          line: inHeader ? 1 : +m[2],
           warning: kind === "warning",
-          message: (kind === "error" ? "" : kind + ": ") + m[5]
+          message: inHeader ? m[1] + ":" + m[2] + ": " + message : message
         });
         return;
       }
@@ -623,6 +680,71 @@
       }
     });
     return out;
+  }
+
+  /* Keil C is what the board vendor's examples and most web tutorials use, and SDCC
+     rejects its syntax with errors that do not say what to write instead ("declaration
+     ignored at 'sbit'"). Each Keil line gets a hint with its exact SDCC replacement,
+     and keilConvert() applies all of them at once (the "Convert to SDCC" button). */
+  var KEIL_HEADERS = { "reg51.h": 1, "reg52.h": 1, "stc89c5xrc.h": 1, "stc89.h": 1, "at89x52.h": 1 };
+
+  /* "0x90": the form SDCC's own headers use for __at addresses. Not hex2(), which is the
+     register panel's "90H". */
+  function cHex(n) { return "0x" + (n < 16 ? "0" : "") + n.toString(16).toUpperCase(); }
+
+  /* The SDCC version of one Keil line, or null when the line is fine as it is.
+     Whatever follows the converted part (a trailing comment, a function body) is kept. */
+  function keilLine(text) {
+    var m = /^(\s*)#\s*include\s*[<"]([^>"]+)[>"]/.exec(text);
+    if (m && KEIL_HEADERS[m[2].toLowerCase()]) {
+      return { fixed: m[1] + "#include <8052.h>" + text.slice(m[0].length),
+               why: "Keil header. SDCC's header for this board is <8052.h>" };
+    }
+    if (m && m[2].toLowerCase() === "intrins.h") {
+      return { fixed: m[1] + "/* <intrins.h> is Keil-only; SDCC writes a NOP as __asm nop __endasm */",
+               why: "SDCC has no intrins.h. For _nop_() write __asm nop __endasm; for _crol_ use (x << 1) | (x >> 7)" };
+    }
+    /* sbit LED = P2^0;   sbit OV_FLAG = PSW^2;   sbit X = 0x90; */
+    m = /^(\s*)sbit\s+(\w+)\s*=\s*(\w+)\s*(?:\^\s*([0-7]))?\s*;/.exec(text);
+    if (m) {
+      var name = m[2], base = m[3].toUpperCase(), bit = m[4], sfr = Asm.SFR[base], fix = null;
+      if (/^P[0-3]$/.test(base) && bit !== undefined) fix = "#define " + name + " " + base + "_" + bit;
+      else if (sfr !== undefined && bit !== undefined && sfr % 8 === 0) fix = "__sbit __at (" + cHex(sfr + +bit) + ") " + name + ";";
+      else if (/^(0x[0-9a-f]+|\d+)$/i.test(m[3]) && bit === undefined) fix = "__sbit __at (" + m[3] + ") " + name + ";";
+      return fix ? { fixed: m[1] + fix + text.slice(m[0].length), why: "Keil syntax" } : null;
+    }
+    /* sfr P1 = 0x90; */
+    m = /^(\s*)sfr\s+(\w+)\s*=\s*(0x[0-9a-f]+|\d+)\s*;/i.exec(text);
+    if (m) {
+      return { fixed: m[1] + "__sfr __at (" + m[3] + ") " + m[2] + ";" + text.slice(m[0].length), why: "Keil syntax" };
+    }
+    /* void isr(void) interrupt 1   /   ... interrupt 1 using 2 */
+    m = /\)\s*interrupt\s+(\d+)(?:\s+using\s+(\d+))?/.exec(text);
+    if (m) {
+      var sd = ") __interrupt(" + m[1] + ")" + (m[2] ? " __using(" + m[2] + ")" : "");
+      return { fixed: text.slice(0, m.index) + sd + text.slice(m.index + m[0].length), why: "Keil syntax" };
+    }
+    /* _nop_(); from intrins.h */
+    if (/\b_nop_\s*\(\s*\)/.test(text)) {
+      return { fixed: text.replace(/\b_nop_\s*\(\s*\)/g, "__asm nop __endasm"), why: "Keil intrinsic" };
+    }
+    return null;
+  }
+
+  function keilHints(source) {
+    var out = [];
+    source.split("\n").forEach(function (text, i) {
+      var k = keilLine(text);
+      if (k) out.push({ line: i + 1, hint: true, message: k.why + ". In SDCC write:  " + k.fixed.trim() });
+    });
+    return out;
+  }
+
+  function keilConvert(source) {
+    return source.split("\n").map(function (text) {
+      var k = keilLine(text);
+      return k ? k.fixed : text;
+    }).join("\n");
   }
 
   /* One entry point for "make sure the current source is on the board".
@@ -783,7 +905,9 @@
         render();
       });
       var hex = built.hex;
-      unlisten
+      /* The serial monitor lets go of the port while stcgal uses it (see resume below). */
+      var release = monitor ? monitor.release(port) : Promise.resolve();
+      Promise.all([unlisten, release])
         .then(function () { return invoke("flash_board", { port: port, baud: +el.baud.value, hex: hex }); })
         .then(function (res) {
           partial = null;
@@ -807,6 +931,7 @@
           el.flash.disabled = false;
           el.flash.textContent = "Flash board";
           unlisten.then(function (f) { f(); }, function () {});
+          if (monitor) monitor.resume();
         });
     });
   }
@@ -926,6 +1051,17 @@
   });
 
   el.output.addEventListener("click", function (e) {
+    var fix = e.target.closest && e.target.closest("button[data-fix='keil']");
+    if (fix) {
+      var next = keilConvert(el.source.value);
+      if (next !== el.source.value) {
+        if (editor) editor.replaceAll(next);
+        else { el.source.value = next; el.source.dispatchEvent(new Event("input", { bubbles: true })); }
+      }
+      setRunning(false);
+      build();
+      return;
+    }
     var b = e.target.closest && e.target.closest("button[data-line]");
     if (!b) return;
     var line = +b.getAttribute("data-line"), lines = el.source.value.split("\n"), pos = 0;
@@ -966,11 +1102,22 @@
 
   var KEYMAP = { "1": 1, "2": 0, "3": 2, "4": 3 };
   document.addEventListener("keydown", function (e) {
-    if (e.target === el.source || e.repeat) return;
+    /* The shortcuts work everywhere, the editor included, where students spend their time. */
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); openFile(); return; }
+    if (e.repeat) return;
+    /* The window opens fullscreen (tauri.conf.json), which hides its title bar: F11 is
+       the way out, and back in. */
+    if (e.key === "F11" && TAURI && TAURI.window) {
+      e.preventDefault();
+      var win = TAURI.window.getCurrentWindow();
+      win.isFullscreen().then(function (on) { return win.setFullscreen(!on); }).catch(function () {});
+      return;
+    }
     if (e.key === "F5") { e.preventDefault(); el.run.click(); return; }
     if (e.key === "F10") { e.preventDefault(); el.step.click(); return; }
+    /* Typing in the editor or the serial monitor is text, not presses of K1–K4. */
+    if (/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)) return;
     if (KEYMAP.hasOwnProperty(e.key)) press(KEYMAP[e.key], true);
   });
   document.addEventListener("keyup", function (e) {
@@ -995,6 +1142,8 @@
     emu: function () { return emu; },
     isDesktop: function () { return !!TAURI; },
     parseSdcc: parseSdcc,
+    keilHints: keilHints,
+    keilConvert: keilConvert,
     setLang: setLang,
     lang: function () { return lang; },
     setChip: setChip,

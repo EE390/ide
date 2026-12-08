@@ -170,20 +170,46 @@ fn sdcc_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// particular there is no `--debug`: the `.rst` listing carries the C line markers
 /// the debugger needs, and adding debug records would diverge from the reference
 /// builds for no gain.
+///
+/// Async for the same reason as `flash_board`: a plain `fn` command runs on the main
+/// thread, so the window froze (and "Compiling…" never painted) for the whole build.
 #[tauri::command]
-fn compile_c(app: tauri::AppHandle, name: String, source: String) -> Result<CompileResult, String> {
-    run_sdcc(&sdcc_binary(&app)?, &name, &source)
+async fn compile_c(app: tauri::AppHandle, name: String, source: String) -> Result<CompileResult, String> {
+    let sdcc = sdcc_binary(&app)?;
+    tauri::async_runtime::spawn_blocking(move || run_sdcc(&sdcc, &name, &source))
+        .await
+        .map_err(|e| format!("the compiler thread failed: {}", e))?
+}
+
+/// Builds share one scratch directory per stem, so two at once (a double click on
+/// Compile, or Run pressed while a build is still going) would empty each other's
+/// directory mid-build. They take turns instead.
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
+
+/// The file stem SDCC is given. Restricted to ASCII letters, digits, '_' and '-',
+/// and never starting with '-':
+/// - sdcc.exe takes its arguments through the ANSI code page, so a non-ASCII name
+///   (an Arabic file name, say) reaches it as `?` and the build fails;
+/// - a name starting with '-' would be read as an option, not a file.
+fn build_stem(name: &str) -> String {
+    Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .unwrap_or_else(|| "program".to_string())
 }
 
 /// The part of `compile_c` that does not need a running app, so it can be tested.
 fn run_sdcc(sdcc: &Path, name: &str, source: &str) -> Result<CompileResult, String> {
+    let _turn = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     // One scratch directory per stem, emptied each time so a failed build cannot
     // leave a stale .ihx behind for the next one to pick up and run.
-    let stem = Path::new(&name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
-        .unwrap_or_else(|| "program".to_string());
+    let stem = build_stem(name);
     let dir = std::env::temp_dir().join("ee390-ide-build").join(&stem);
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| format!("could not clear {}: {}", dir.display(), e))?;
@@ -193,12 +219,19 @@ fn run_sdcc(sdcc: &Path, name: &str, source: &str) -> Result<CompileResult, Stri
     let csrc = dir.join(format!("{}.c", stem));
     fs::write(&csrc, source).map_err(|e| format!("could not write {}: {}", csrc.display(), e))?;
 
-    let out = Command::new(sdcc)
-        .arg("-mmcs51")
+    let mut cmd = Command::new(sdcc);
+    cmd.arg("-mmcs51")
         .arg(format!("{}.c", stem))
         .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("could not run {}: {}", sdcc.display(), e))?;
+        .stdin(Stdio::null());
+    // sdcc and the sdcpp/cc1/sdas8051/sdld it starts are console programs; from the
+    // windowless release build each compile would otherwise flash a terminal.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("could not run {}: {}", sdcc.display(), e))?;
 
     let read = |ext: &str| fs::read_to_string(dir.join(format!("{}.{}", stem, ext))).ok();
     let ihx = read("ihx");
@@ -483,6 +516,105 @@ fn flash_with(
     })
 }
 
+/// The serial monitor's connection to a real board: one port at a time, read on its
+/// own thread and forwarded to the page as `serial-data` events.
+#[derive(Default)]
+struct SerialMonitor {
+    open: Mutex<Option<OpenPort>>,
+}
+
+struct OpenPort {
+    name: String,
+    writer: Box<dyn serialport::SerialPort>,
+    stop: Arc<AtomicBool>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl OpenPort {
+    /// Stop the reader and wait for it, so the port is really free when this returns:
+    /// stcgal opens it straight after, and Windows refuses a port that is still held.
+    fn close(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct SerialData {
+    port: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Serialize, Clone)]
+struct SerialClosed {
+    port: String,
+    reason: String,
+}
+
+/// How long a read waits before checking whether the monitor was closed.
+const SERIAL_POLL: Duration = Duration::from_millis(40);
+
+#[tauri::command]
+fn serial_open(app: tauri::AppHandle, state: tauri::State<'_, SerialMonitor>, port: String, baud: u32) -> Result<(), String> {
+    let mut slot = state.open.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = slot.take() {
+        old.close();
+    }
+    let writer = serialport::new(&port, baud)
+        .timeout(SERIAL_POLL)
+        .open()
+        .map_err(|e| format!("could not open {}: {}", port, e))?;
+    let mut reader = writer.try_clone().map_err(|e| format!("could not read {}: {}", port, e))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (halt, name) = (stop.clone(), port.clone());
+    let handle = thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        while !halt.load(Ordering::SeqCst) {
+            match reader.read(&mut buf) {
+                Ok(0) => {}
+                Ok(n) => {
+                    let _ = app.emit("serial-data", SerialData { port: name.clone(), bytes: buf[..n].to_vec() });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e) => {
+                    // Unplugged, usually. Tell the page unless it asked for the close itself.
+                    if !halt.load(Ordering::SeqCst) {
+                        let _ = app.emit("serial-closed", SerialClosed { port: name.clone(), reason: e.to_string() });
+                    }
+                    break;
+                }
+            }
+        }
+    });
+    *slot = Some(OpenPort { name: port, writer, stop, reader: Some(handle) });
+    Ok(())
+}
+
+#[tauri::command]
+fn serial_write(state: tauri::State<'_, SerialMonitor>, bytes: Vec<u8>) -> Result<(), String> {
+    let mut slot = state.open.lock().unwrap_or_else(|e| e.into_inner());
+    let open = slot.as_mut().ok_or("the serial monitor is not connected")?;
+    open.writer
+        .write_all(&bytes)
+        .and_then(|_| open.writer.flush())
+        .map_err(|e| format!("could not write to {}: {}", open.name, e))
+}
+
+/// Returns whether a port was open.
+#[tauri::command]
+fn serial_close(state: tauri::State<'_, SerialMonitor>) -> bool {
+    let taken = state.open.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match taken {
+        Some(open) => {
+            open.close();
+            true
+        }
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +732,45 @@ void main(void) { while (1) { LED1 = !LED1; } }
         assert_eq!(first, ("Waiting for MCU, please cycle power: ".to_string(), false));
     }
 
+    /// The standard headers need include/asm/mcs51/features.h, which an early staging
+    /// script left out: every program using printf or memcpy failed to compile.
+    #[test]
+    fn standard_headers_compile() {
+        let Some(sdcc) = staged() else { return };
+        let src = "#include <8052.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n\
+                   int putchar(int c) { SBUF = c; while (!TI); TI = 0; return c; }\n\
+                   void main(void) { char b[4]; memset(b, 0, 4); printf_tiny(\"%d\", abs(-4)); }\n";
+        let r = run_sdcc(&sdcc, "stdlib.c", src).expect("sdcc should run");
+        assert!(r.ok, "stderr was: {}", r.stderr);
+    }
+
+    /// Names sdcc cannot take as given fall back to "program"; ordinary ones are kept.
+    #[test]
+    fn stems_sdcc_can_take() {
+        assert_eq!(build_stem("blink.c"), "blink");
+        assert_eq!(build_stem(r"C:\labs\lab_2-a.c"), "lab_2-a");
+        assert_eq!(build_stem("تجربة.c"), "program", "non-ASCII reaches sdcc.exe as '?'");
+        assert_eq!(build_stem("--version.c"), "program", "would be read as an option");
+        assert_eq!(build_stem("pass wd.c"), "program");
+        assert_eq!(build_stem(""), "program");
+    }
+
+    /// Two builds at once must not clear each other's scratch directory.
+    #[test]
+    fn concurrent_builds_take_turns() {
+        let Some(sdcc) = staged() else { return };
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let sdcc = sdcc.clone();
+                thread::spawn(move || run_sdcc(&sdcc, "together.c", BLINK).unwrap())
+            })
+            .collect();
+        for r in runs {
+            let r = r.join().unwrap();
+            assert!(r.ok, "stderr was: {}", r.stderr);
+        }
+    }
+
     /// A name that is a path, or has odd characters, must not escape the build directory.
     #[test]
     fn odd_names_are_contained() {
@@ -613,7 +784,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(FlashState::default())
+        .manage(SerialMonitor::default())
         .invoke_handler(tauri::generate_handler![
+            serial_open,
+            serial_write,
+            serial_close,
             read_text_file,
             write_text_file,
             list_serial_ports,
