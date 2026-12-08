@@ -592,6 +592,68 @@ function start() {
             [G(0x5C), G(0xDF), G(0x7E), G(0xB1)].join(" "));
     })
 
+    // ---- XPT2046 ADC -----------------------------------------------------------
+    .then(function () {
+      return Promise.all(["ADC_Read_to_LCD.asm", "ADC_Read_to_Seven_Segment_Display.asm"].map(function (f) {
+        return fetch("fixtures/" + f).then(function (r) { return r.text(); });
+      }));
+    })
+    .then(function (files) {
+      var I = w.EE390Ide, src = d.getElementById("source");
+      function load(text) {
+        src.value = text.replace(/\r\n?/g, NL);
+        src.dispatchEvent(new w.Event("input", { bubbles: true }));
+        d.getElementById("assemble").click();
+      }
+      check("analog inputs on the board", d.querySelectorAll("#analog input[type=range]").length === 4);
+
+      // the kit's example, verbatim: reads the potentiometer and prints it in decimal
+      I.setAnalog("pot", 1234);
+      load(files[0]);
+      I.advance(0.1);
+      check("kit ADC example prints the potentiometer", I.lcdText().slice(0, 4) === "1234", JSON.stringify(I.lcdText()));
+      check("the input being read is marked", d.querySelector("#analog .ana.reading input").getAttribute("aria-label") === "Potentiometer");
+      I.setAnalog("pot", 4095);
+      I.advance(0.3);
+      check("turning the potentiometer changes the reading", I.lcdText().slice(0, 4) === "4095", JSON.stringify(I.lcdText()));
+      I.setAnalog("pot", 0);
+      I.advance(0.3);
+      check("and down to zero", I.lcdText().slice(0, 4) === "0000", JSON.stringify(I.lcdText()));
+
+      // the 7-segment version reads the same way
+      I.setAnalog("pot", 3000);
+      load(files[1]);
+      I.advance(0.05);
+      var a = I.adc().state;
+      check("kit ADC 7-segment example reads the potentiometer", a.reads > 0 && a.last.key === "pot" && a.last.value === 3000,
+            a.reads + " reads, last " + JSON.stringify(a.last));
+
+      // the protocol itself, driven bit by bit as the kit's code does
+      var Emu = w.EE390Emu, e = new Emu.Emu(new Uint8Array(0x10000).fill(0xFF));
+      var levels = { pot: 100, light: 2500, ntc: 3071, ext: 4000 };
+      var adc = w.EE390Adc.attach(e, { level: function (k) { return levels[k]; } });
+      e.wirePins = function (addr) { return addr === 0xB0 ? adc.pins() : 0xFF; };
+      function p3(cs, clk, din) { e.wr(0xB0, 0x8F | (din ? 0x10 : 0) | (cs ? 0x20 : 0) | (clk ? 0x40 : 0)); }
+      function xfer(control, n, zeros) {
+        p3(1, 0, 0); p3(0, 0, 0);
+        for (var z = 0; z < (zeros || 0); z++) { p3(0, 0, 0); p3(0, 1, 0); }     // clocks before the start bit
+        for (var i = 7; i >= 0; i--) { var b = (control >> i) & 1; p3(0, 0, b); p3(0, 1, b); }
+        p3(0, 0, 0); p3(0, 1, 0);                                               // the busy clock
+        var v = 0;
+        for (var k = 0; k < n; k++) { p3(0, 0, 0); v = (v << 1) | ((e.rd(0xB0) >> 7) & 1); p3(0, 1, 0); }
+        p3(1, 0, 0);
+        return v;
+      }
+      check("12-bit conversions on every wired input", xfer(0x94, 12) === 100 && xfer(0xA4, 12) === 2500 &&
+            xfer(0xD4, 12) === 3071 && xfer(0xE4, 12) === 4000,
+            [xfer(0x94, 12), xfer(0xA4, 12), xfer(0xD4, 12), xfer(0xE4, 12)].join(","));
+      check("8-bit mode returns the top eight bits", xfer(0xDC, 8) === 3071 >> 4, xfer(0xDC, 8));
+      check("clocks before the start bit are ignored", xfer(0xA4, 12, 5) === 2500, xfer(0xA4, 12, 5));
+      check("unwired inputs read 0", xfer(0x84, 12) === 0, xfer(0x84, 12));
+      p3(1, 0, 0);
+      check("DOUT is released while CS is high", ((e.rd(0xB0) >> 7) & 1) === 1);
+    })
+
     .then(function () {
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
       report();

@@ -281,8 +281,24 @@ body {
 
 /* Inputs: K1–K4 as a 2×2 block beside the keypad, both the same height. */
 .inputs { display: grid; grid-template-columns: auto auto; justify-content: space-between; align-content: center; gap: 1em; }
+/* K1-K4 above the ADC's inputs, together about as tall as the keypad beside them. */
+.in-left { display: flex; flex-direction: column; gap: 0.45em; min-width: 0; }
+.part-keys { flex: 1 1 auto; min-height: 0; }
 .key-grid, .pad-grid { flex: 1 1 auto; display: grid; gap: 0.3em; }
-.key-grid { grid-template-columns: repeat(2, 3.8em); grid-template-rows: repeat(2, 1fr); }
+/* The ADC's inputs: one short row per wired channel, with the code a conversion returns.
+   The board's width is fixed by the window, so these share K1-K4's column rather than
+   adding one. */
+.part-analog { flex: 0 0 auto; gap: 0.15em; }
+.analog-grid {
+  display: grid; grid-template-columns: auto minmax(2.5em, 1fr) auto; align-items: center;
+  gap: 0.05em 0.45em; font-size: 0.7em;
+}
+.ana { display: contents; }
+.ana-name { white-space: nowrap; }
+.ana input[type="range"] { width: 100%; min-width: 0; height: 1.25em; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.ana-val { font-family: var(--mono); text-align: right; color: var(--muted); min-width: 4ch; }
+.ana.reading .ana-name, .ana.reading .ana-val { color: var(--accent); font-weight: 600; }
+.key-grid { grid-template-columns: repeat(2, 3.8em); grid-template-rows: repeat(2, minmax(1.9em, 1fr)); }
 .pad-grid { grid-template-columns: repeat(4, 2.25em); grid-template-rows: repeat(4, 2.1em); }
 .keybtn, .padbtn {
   font: inherit; font-weight: 600; cursor: pointer; color: var(--text);

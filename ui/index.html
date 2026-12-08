@@ -136,7 +136,8 @@
           <section class="sect">
             <h3 class="sect-title">Inputs</h3>
             <div class="sect-body inputs">
-              <div class="part">
+              <div class="in-left">
+              <div class="part part-keys">
                 <div class="part-label">Buttons <span class="pin">keys 1–4</span></div>
                 <div class="key-grid">
                   <button class="keybtn" data-bit="1" type="button">K1<span>P3.1</span></button>
@@ -144,6 +145,11 @@
                   <button class="keybtn" data-bit="2" type="button">K3<span>P3.2 INT0</span></button>
                   <button class="keybtn" data-bit="3" type="button">K4<span>P3.3 INT1</span></button>
                 </div>
+              </div>
+              <div class="part part-analog" title="XPT2046 ADC: CS P3.5, DCLK P3.6, DIN P3.4, DOUT P3.7">
+                <div class="part-label">ADC <span class="pin">XPT2046 · P3.4–P3.7</span></div>
+                <div class="analog-grid" id="analog"></div>
+              </div>
               </div>
               <div class="part">
                 <div class="part-label">4×4 keypad <span class="pin">P1</span></div>
@@ -214,6 +220,7 @@
   <script src="engines/emu8051.js"></script>
   <script src="uart.js"></script>
   <script src="lcd.js"></script>
+  <script src="adc.js"></script>
   <script src="editor.js"></script>
   <script src="debug.js"></script>
   <script src="monitor.js"></script>

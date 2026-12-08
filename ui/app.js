@@ -86,7 +86,7 @@
    "reset", "speed", "port", "rescan", "flash", "baud", "filename", "build-status", "debug-status",
    "source", "gutter", "output", "clock", "leds", "loads", "segments", "matrix", "keypad", "regs",
    "buzzer", "buzz-text", "lang", "tabs", "listing", "chip", "chip-name", "byline",
-   "watch-panel", "watch-rows", "watch-form", "watch-input", "lcd", "lcd-note"]
+   "watch-panel", "watch-rows", "watch-form", "watch-input", "lcd", "lcd-note", "analog"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
@@ -145,6 +145,10 @@
   var segEls = [], ledEls = [], loadEls = [], pixEls = [], lcdCells = [];
   /* The LCD of the program on the board now (lcd.js), and the state last drawn. */
   var lcd = null, lcdDrawn = -1;
+  /* The ADC (adc.js) and the levels its sliders set, 0-4095. The levels belong to the
+     board, so they stay as they are when a new program is built. */
+  var adc = null, analogEls = {};
+  var analogLevels = { pot: 2048, light: 1500, ntc: 2600, ext: 0 };
   /* The polygons sit in the DOM as a,f,b,g,e,c,d,dp; P0 carries them as
    * bit 0 = a through bit 6 = g, with bit 7 the decimal point. */
   var SEG_BIT = [0, 5, 1, 6, 4, 2, 3, 7];
@@ -183,6 +187,28 @@
         '<span class="led-name">O' + (i + 1) + "</span>";
       el.loads.appendChild(o);
       loadEls.push(o.querySelector(".led-glow"));
+    }
+    if (window.EE390Adc) {
+      var CH = window.EE390Adc.CHANNELS;
+      Object.keys(CH).forEach(function (n) {
+        var info = CH[n], row = document.createElement("label");
+        row.className = "ana";
+        row.title = info.label + ": what a conversion with control byte " + info.cmd + " returns (0–4095)";
+        row.innerHTML = "<span class='ana-name'>" + info.short + "</span>" +
+          "<input type='range' min='0' max='4095' step='1' aria-label='" + info.label + "'>" +
+          "<span class='ana-val'></span>";
+        var range = row.querySelector("input"), val = row.querySelector(".ana-val");
+        /* The row is display: contents, so its title would not show; its parts carry it. */
+        row.querySelector(".ana-name").title = range.title = row.title;
+        range.value = analogLevels[info.key];
+        val.textContent = analogLevels[info.key];
+        range.addEventListener("input", function () {
+          analogLevels[info.key] = +range.value;
+          val.textContent = range.value;
+        });
+        el.analog.appendChild(row);
+        analogEls[info.key] = { row: row, range: range, val: val };
+      });
     }
     for (i = 0; i < 32; i++) {
       var cell = document.createElement("span");
@@ -397,6 +423,8 @@
       }).join("");
     }).join("");
     drawLcd();
+    var lastRead = adc && adc.state.last ? adc.state.last.key : null;
+    Object.keys(analogEls).forEach(function (k) { analogEls[k].row.classList.toggle("reading", k === lastRead); });
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
     if (monitor) monitor.update();
     if (watch) watch.update(emu);
@@ -699,9 +727,13 @@
        the program reads it back. */
     lcd = window.EE390Lcd ? window.EE390Lcd.attach(emu) : null;
     lcdDrawn = -1;
+    adc = window.EE390Adc
+      ? window.EE390Adc.attach(emu, { level: function (key) { return analogLevels[key]; } })
+      : null;
     emu.wirePins = function (addr, latch) {
       if (addr === A.P1) return keypadPins(latch);
       if (addr === A.P0 && lcd) return lcd.busPins();
+      if (addr === A.P3 && adc) return adc.pins();
       return 0xFF;
     };
     shift595 = latch595 = 0;
@@ -1441,6 +1473,11 @@
     reportedChip: reportedChip,
     xramFromMem: xramFromMem,
     lcd: function () { return lcd; },
+    adc: function () { return adc; },
+    setAnalog: function (key, value) {
+      analogLevels[key] = value;
+      if (analogEls[key]) { analogEls[key].range.value = value; analogEls[key].val.textContent = value; }
+    },
     lcdText: function () {
       return lcdCells.map(function (c, i) { return (i === 16 ? "|" : "") + (c.textContent || "?"); }).join("");
     }

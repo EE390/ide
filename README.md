@@ -31,6 +31,9 @@ one tool that also runs their code without a board.
   It behaves like the HD44780 controller: blank until the program turns the display on, one line
   until it sends 38H, 4-bit mode, custom characters, and the busy flag read back. Writes sent
   faster than the controller takes them are lost, as on a real board, and the panel says so.
+- **ADC** — the kit's XPT2046 on P3.4–P3.7 (DIN, CS, DCLK, DOUT), driven bit by bit over SPI as
+  on the board, in 12-bit or 8-bit mode. Sliders set the potentiometer (94H), light sensor
+  (A4H), NTC (D4H) and external input IN3 (E4H), and the input the program last read is marked.
 - **Registers** — PC, A, B, SP, PSW, ports, timers, IE and R0–R7, live while it runs
 - **Files** — open and save `.asm` and `.c`, export `.hex`
 - **Flash board** — pick the port, press Flash, switch the board off and on when asked. Nothing
@@ -100,7 +103,7 @@ IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside 
 ui/            the app: index.html, app.js, app.css; editor.js (colours, indentation),
                uart.js (the simulated UART), monitor.js (the serial monitor),
                debug.js (source maps, breakpoints, stepping, the watch list),
-               lcd.js (the LCD1602)
+               lcd.js (the LCD1602), adc.js (the XPT2046 ADC)
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
 scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
@@ -149,8 +152,8 @@ pass/fail for each check.
   both languages. C is mapped from SDCC's `.rst`, so the compiler's command line is unchanged.
 - **Phase 4 — serial.** Done: the simulated UART and a serial monitor for the simulator and real
   boards. Still to come: Timer 2 baud rates.
-- **Phase 5 — more peripherals.** The LCD1602 is done. Next, the ADC, clock, EEPROM and IR
-  receiver the kit examples use.
+- **Phase 5 — more peripherals.** The LCD1602 and the ADC are done. Next, the clock, EEPROM and
+  IR receiver the kit examples use.
 
 ## Author
 
