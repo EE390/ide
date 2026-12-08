@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>EE 390 IDE — UI test</title>
+<title>8051 IDE — UI test</title>
 <p>Serve the repository root and open this page: it drives <code>ui/index.html</code> in a frame.</p>
 <pre id="out">running</pre>
 <iframe id="f" src="../ui/index.html" style="width:1300px;height:900px;border:1px solid #ccc"></iframe>
@@ -113,6 +113,35 @@ function start() {
       check("switching back restores the assembler", w.EE390Ide.lang() === "asm" &&
             /Assemble/.test(d.getElementById("assemble").textContent),
             d.getElementById("assemble").textContent);
+
+      // ---- chip selection ----------------------------------------------------
+      var NL = String.fromCharCode(10);
+      var chipSel = d.getElementById("chip");
+      check("generic title", d.title === "8051 IDE" && !/EE 390/.test(d.querySelector(".brand").textContent),
+            d.title + " / " + d.querySelector(".brand").textContent.trim());
+      check("chip list offered", chipSel.options.length >= 7 && w.EE390Ide.chip().name === "STC89C52RC",
+            chipSel.options.length + " chips, selected " + w.EE390Ide.chip().name);
+      function pickChip(name) {
+        chipSel.value = name;
+        chipSel.dispatchEvent(new w.Event("change", { bubbles: true }));
+      }
+      // one byte past 8 KB: fits a 16 KB part, not the course's 8 KB one
+      src.value = ["        ORG 2000H", "        NOP", "        END"].join(NL);
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("assemble").click();
+      check("program too big for the chip is refused", /too big/.test(status()) &&
+            /8 KB/.test(d.getElementById("output").textContent), status());
+      pickChip("STC89C54RD+");
+      check("larger chip accepts it", /bytes/.test(status()) &&
+            d.getElementById("chip-name").textContent === "STC89C54RD+", status());
+      check("stcgal's chip name compared", w.EE390Ide.reportedChip("Target model:" + NL + "  Name: STC89C52RC/LE52RC") === "STC89C52RC" &&
+            w.EE390Ide.reportedChip("  Name: STC89C54RD+/LE54RD+") === null, "selected " + w.EE390Ide.chip().name);
+      var mem = ["   Name             Start    End      Size     Max", "   ---------------- -------- -------- -------- --------",
+                 "   PAGED EXT. RAM                         0      256", "   EXTERNAL RAM     0x0000   0x01ff     512    65536",
+                 "   ROM/EPROM/FLASH  0x0000   0x00af     176    65536"].join(NL);
+      check("xdata read from SDCC's .mem", w.EE390Ide.xramFromMem(mem) === 512, w.EE390Ide.xramFromMem(mem));
+      pickChip("STC89C52RC");
+      check("chip choice restored", w.EE390Ide.chip().name === "STC89C52RC" && /too big/.test(status()), status());
 
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
       report();

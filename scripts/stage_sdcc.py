@@ -40,7 +40,7 @@ TREES = ["include/mcs51", "lib/small"]
 LICENCES = ["COPYING", "COPYING3", "LICENSE", "COPYING.txt", "LICENSE.txt"]
 
 NOTICE = """\
-The EE 390 IDE bundles SDCC, the Small Device C Compiler, to build C programs for
+The 8051 IDE bundles SDCC, the Small Device C Compiler, to build C programs for
 the 8051. SDCC is a separate program: the IDE runs it as a subprocess and does not
 link against it.
 

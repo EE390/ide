@@ -1,4 +1,4 @@
-/* EE 390 IDE front end.
+/* 8051 IDE front end.
  *
  * The assembler (engines/asm8051.js) and processor (engines/emu8051.js) are the same
  * files the course website uses, kept in step by scripts/sync-engines.py and checked
@@ -20,7 +20,7 @@
   }
 
   var STARTER = [
-    "; EE 390 — new program",
+    "; New program",
     ";",
     "; K1 lights D1. Press Run, then hold K1 (or the 1 key).",
     "",
@@ -41,7 +41,7 @@
   /* The C equivalent, compiled by the bundled SDCC. Same wiring, same behaviour,
      so the two starters can be read side by side. */
   var STARTER_C = [
-    "/* EE 390 — new program",
+    "/* New program",
     " *",
     " * K1 lights D1. Press Run, then hold K1 (or the 1 key).",
     " */",
@@ -58,11 +58,34 @@
     "}"
   ].join("\n");
 
+  /* The STC89 parts that fit the same 40-pin socket and program the same way. They run
+     the same code; what differs is how much of it fits. Flash sizes are stcgal's own
+     (models.py), so they match what the programmer will accept. On-chip XRAM is 256 bytes
+     on the RC parts and 1 KB on the RD+ parts, on top of the usual 256 bytes of data RAM. */
+  var CHIPS = [
+    { name: "STC89C51RC",   flash: 4096,  xram: 256 },
+    { name: "STC89C52RC",   flash: 8192,  xram: 256 },
+    { name: "STC89C53RC",   flash: 14336, xram: 256 },
+    { name: "STC89C54RD+",  flash: 16384, xram: 1024 },
+    { name: "STC89C55RD+",  flash: 20480, xram: 1024 },
+    { name: "STC89C58RD+",  flash: 32768, xram: 1024 },
+    { name: "STC89C516RD+", flash: 63488, xram: 1024 }
+  ];
+  var DEFAULT_CHIP = "STC89C52RC";       // the one on the course board
+  var CHIP_KEY = "ide.chip";
+
+  function chipNamed(name) {
+    for (var i = 0; i < CHIPS.length; i++) if (CHIPS[i].name === name) return CHIPS[i];
+    return null;
+  }
+
+  function kb(bytes) { return (bytes / 1024).toFixed(bytes % 1024 ? 1 : 0) + " KB"; }
+
   var el = {};
   ["open", "save", "saveas", "assemble", "savehex", "run", "step", "reset", "speed",
-   "port", "rescan", "flash", "filename", "build-status", "source", "gutter", "output",
+   "port", "rescan", "flash", "baud", "filename", "build-status", "source", "gutter", "output",
    "clock", "leds", "loads", "segments", "matrix", "keypad", "regs", "buzzer", "buzz-text",
-   "lang", "tabs", "listing"]
+   "lang", "tabs", "listing", "chip", "chip-name", "byline"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
@@ -75,6 +98,7 @@
   var pressed = {};
   var keyDown = {};                 // "row,col" -> true while a keypad key is held
   var audio = null, osc = null, gain = null, audioFailed = false;
+  var chip = chipNamed(DEFAULT_CHIP);
 
   /* ---------------------------------------------------------------- board
    *
@@ -320,8 +344,13 @@
       ["TH0", hex2(emu.sfr[A.TH0])], ["TL0", hex2(emu.sfr[A.TL0])], ["TH1", hex2(emu.sfr[A.TH1])],
       ["TL1", hex2(emu.sfr[A.TL1])], ["IE", hex2(emu.sfr[A.IE])]];
     for (i = 0; i < 8; i++) rows.push(["R" + i, hex2(emu.rget(i))]);
-    el.regs.innerHTML = rows.map(function (r) {
-      return "<div class='reg'><span>" + r[0] + "</span><span>" + r[1] + "</span></div>";
+    // One line per group on a shared grid, so the cells line up down the panel;
+    // .reg-group is pinned to column 1, which starts each group on a new line.
+    var groups = [["Core", 0, 5], ["Ports", 5, 9], ["Timers", 9, 16], ["Bank", 16, 24]];
+    el.regs.innerHTML = groups.map(function (g) {
+      return "<span class='reg-group'>" + g[0] + "</span>" + rows.slice(g[1], g[2]).map(function (r) {
+        return "<div class='reg'><span>" + r[0] + "</span><span>" + r[1] + "</span></div>";
+      }).join("");
     }).join("");
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
   }
@@ -463,6 +492,30 @@
     return emu;
   }
 
+  /* What the linker would say if it knew the chip: a program has to fit the flash, and a
+     C program's xdata has to fit the on-chip XRAM. Checked here rather than by passing
+     --code-size to SDCC, so the compiler's command line stays the course's own. */
+  function fitErrors(top, xramUsed) {
+    var out = [];
+    if (top >= chip.flash) {
+      out.push({ line: 1, message: "The program needs " + (top + 1).toLocaleString() + " bytes of flash, but the " +
+        chip.name + " has " + kb(chip.flash) + " (" + chip.flash.toLocaleString() + " bytes). " +
+        "Pick a larger chip under Chip, or make the program smaller." });
+    }
+    if (xramUsed > chip.xram) {
+      out.push({ line: 1, message: "The program uses " + xramUsed.toLocaleString() + " bytes of xdata, but the " +
+        chip.name + " has " + chip.xram.toLocaleString() + " bytes of on-chip XRAM." });
+    }
+    return out;
+  }
+
+  /* xdata used by a C build, from the "Other memory" table at the end of SDCC's .mem. */
+  function xramFromMem(mem) {
+    var total = 0, re = /^\s*(PAGED EXT\. RAM|EXTERNAL RAM)\s+(?:0x[0-9a-f]+\s+0x[0-9a-f]+\s+)?(\d+)\s+\d+\s*$/gim, m;
+    while ((m = re.exec(mem || ""))) total += +m[2];
+    return total;
+  }
+
   function buildFailed(status, errors) {
     built = null;
     el["build-status"].textContent = status;
@@ -483,6 +536,9 @@
     if (res.errors.length) {
       return buildFailed(res.errors.length + " error" + (res.errors.length === 1 ? "" : "s"), res.errors);
     }
+    var top = Object.keys(res.code).reduce(function (t, a) { return Math.max(t, +a); }, -1);
+    var tooBig = fitErrors(top, 0);
+    if (tooBig.length) return buildFailed("too big for " + chip.name, tooBig);
     built = res;
     dirty = false;
     listings = {};
@@ -514,6 +570,8 @@
           errors.length ? errors : [{ line: 1, message: (res.stderr || res.stdout || "SDCC failed").trim() }]);
       }
       var img = EmuLib.loadHex(res.ihx);
+      var tooBig = fitErrors(img.top, xramFromMem(res.mem));
+      if (tooBig.length) return buildFailed("too big for " + chip.name, tooBig);
       built = { hex: res.ihx, bytesUsed: img.top + 1, rst: res.rst, map: res.map, mem: res.mem };
       dirty = false;
       startEmu(img.rom);
@@ -683,6 +741,103 @@
     });
   }
 
+  /* Assemble/compile if needed, then program the board with the bundled stcgal (see
+     flash_board in src-tauri/src/main.rs). stcgal waits for a power cycle before it
+     does anything, so its output streams in live; while it runs, Flash becomes Cancel. */
+  var flashing = false;
+
+  function flashBoard() {
+    if (flashing) {
+      el.flash.disabled = true;
+      invoke("cancel_flash").catch(function () {});
+      return;
+    }
+    if (!TAURI) { say("Flashing needs the desktop app.", "err"); return; }
+    var port = el.port.value;
+    if (!port) {
+      say("No board selected. Plug the board in with its USB cable, press Rescan, and pick the port marked ✓.", "err");
+      return;
+    }
+    var opt = el.port.options[el.port.selectedIndex];
+    var notBoard = opt && opt.getAttribute("data-board") === "0";
+    whenBuilt(function () {
+      flashing = true;
+      el.flash.textContent = "Cancel";
+      var lines = ["Flashing " + port + " at " + el.baud.value + " baud…"];
+      if (notBoard) lines.push("Note: " + port + " is not a USB-serial adapter, so it is probably not the board.");
+      var partial = null;   // a line stcgal has started but not finished
+      function render(cls) {
+        var shown = lines.slice();
+        if (partial !== null) {
+          shown.push(partial);
+          if (/cycle power/i.test(partial)) shown.push("→ Switch the board OFF, then ON again now.");
+        }
+        say(shown.map(escapeHtml).join("<br>"), cls);
+        el.output.scrollTop = el.output.scrollHeight;
+      }
+      render();
+      // Subscribe before starting, or stcgal's first line (the power-cycle prompt) can be missed.
+      var unlisten = TAURI.event.listen("flash-progress", function (ev) {
+        if (ev.payload.done) { lines.push(ev.payload.text); partial = null; }
+        else partial = ev.payload.text;
+        render();
+      });
+      var hex = built.hex;
+      unlisten
+        .then(function () { return invoke("flash_board", { port: port, baud: +el.baud.value, hex: hex }); })
+        .then(function (res) {
+          partial = null;
+          var verdict = { "done": "Programmed", "cancelled": "Cancelled", "timed out": "Gave up waiting",
+                          "failed": "Flashing failed" }[res.outcome] || res.outcome;
+          lines.push(verdict + " after " + res.seconds.toFixed(1) + " s.");
+          var other = reportedChip(res.output);
+          if (other) lines.push("Note: the board reports " + other + ", but Chip is set to " + chip.name + ". Select the right one under Chip.");
+          if (res.outcome === "timed out") lines.push("The board never answered. Is it on this port, and did you switch it off and on?");
+          if (res.outcome === "failed") lines.push("If it failed during erase or with a protocol error, set Baud to 19200 and try again.");
+          lines.push("Log: " + res.log);
+          render(res.ok ? "ok" : "err");
+        })
+        .catch(function (e) {
+          partial = null;
+          lines.push(String(e && e.message || e));
+          render("err");
+        })
+        .then(function () {
+          flashing = false;
+          el.flash.disabled = false;
+          el.flash.textContent = "Flash board";
+          unlisten.then(function (f) { f(); }, function () {});
+        });
+    });
+  }
+
+  /* stcgal names the chip it finds as "  Name: STC89C52RC/LE52RC", the part after the
+     slash being the 3.3 V twin it cannot tell apart. Returns that name when it is not
+     the selected chip, so a student with a different part is told which one to pick. */
+  function reportedChip(output) {
+    var m = /^\s*Name:\s*(\S+)/m.exec(output || "");
+    if (!m) return null;
+    var found = m[1].split("/")[0];
+    return found === chip.name ? null : found;
+  }
+
+  function setChip(name) {
+    chip = chipNamed(name) || chipNamed(DEFAULT_CHIP);
+    el.chip.value = chip.name;
+    el["chip-name"].textContent = chip.name;
+    try { localStorage.setItem(CHIP_KEY, chip.name); } catch (e) { /* not kept; fine */ }
+  }
+
+  function fillChips() {
+    el.chip.innerHTML = CHIPS.map(function (c) {
+      return "<option value='" + escapeHtml(c.name) + "' title='" + kb(c.flash) + " flash, " +
+        (256 + c.xram) + " bytes RAM'>" + escapeHtml(c.name) + " — " + kb(c.flash) + "</option>";
+    }).join("");
+    var saved = null;
+    try { saved = localStorage.getItem(CHIP_KEY); } catch (e) { /* use the default */ }
+    setChip(saved);
+  }
+
   function rescanPorts() {
     if (!TAURI) { el.port.innerHTML = "<option value=''>(desktop app only)</option>"; return; }
     invoke("list_serial_ports").then(function (ports) {
@@ -690,12 +845,15 @@
         el.port.innerHTML = "<option value=''>(no serial ports found)</option>";
         return;
       }
-      el.port.innerHTML = ports.map(function (p) {
-        return "<option value='" + escapeHtml(p.name) + "'>" + escapeHtml(p.name) + " — " +
-          escapeHtml(p.description) + (p.likely_board ? " ✓" : "") + "</option>";
-      }).join("");
+      // Never preselect a port that is not a USB-serial adapter: a Bluetooth COM port
+      // opens fine and then stcgal waits on it for a board that will never answer.
       var board = ports.find(function (p) { return p.likely_board; });
-      if (board) el.port.value = board.name;
+      el.port.innerHTML = (board ? "" : "<option value=''>(no board found — plug it in, then Rescan)</option>") +
+        ports.map(function (p) {
+          return "<option value='" + escapeHtml(p.name) + "' data-board='" + (p.likely_board ? 1 : 0) + "'>" +
+            escapeHtml(p.name) + " — " + escapeHtml(p.description) + (p.likely_board ? " ✓" : "") + "</option>";
+        }).join("");
+      el.port.value = board ? board.name : "";
     }).catch(function (e) { say(escapeHtml(String(e && e.message || e)), "err"); });
   }
 
@@ -707,6 +865,7 @@
   el.savehex.addEventListener("click", saveHex);
   el.assemble.addEventListener("click", function () { setRunning(false); build(); });
   el.rescan.addEventListener("click", rescanPorts);
+  el.flash.addEventListener("click", flashBoard);
 
   el.run.addEventListener("click", function () {
     if (running) { setRunning(false); return; }
@@ -736,6 +895,13 @@
     el["build-status"].textContent = "edited";
   });
   el.source.addEventListener("scroll", function () { el.gutter.scrollTop = el.source.scrollTop; });
+
+  el.chip.addEventListener("change", function () {
+    setChip(el.chip.value);
+    setRunning(false);
+    dirty = true;
+    build();
+  });
 
   el.lang.addEventListener("change", function () {
     var next = el.lang.value;
@@ -830,11 +996,19 @@
     isDesktop: function () { return !!TAURI; },
     parseSdcc: parseSdcc,
     setLang: setLang,
-    lang: function () { return lang; }
+    lang: function () { return lang; },
+    setChip: setChip,
+    chip: function () { return chip; },
+    reportedChip: reportedChip,
+    xramFromMem: xramFromMem
   };
 
 
   buildBoard();
+  fillChips();
+  if (TAURI) invoke("app_version").then(function (v) {
+    el.byline.textContent = "v" + v + " · by Ibrahim Muhammed";
+  }, function () {});
   el.source.value = STARTER;
   gutter();
   title();

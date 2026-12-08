@@ -1,14 +1,16 @@
-# EE 390 IDE
+# 8051 IDE
 
-A small desktop IDE for the 8051 microcontrollers used in **EE 390**: write assembly **or C**,
-build it, run it on a simulated Puzhong 51 A2 board, and (from the next version) program a real
-board over USB.
+By **Ibrahim Muhammed**.
+
+A small desktop IDE for the STC89 family of 8051 microcontrollers, written for the boards used in **EE 390**: write assembly **or C**,
+build it, run it on a simulated Puzhong 51 A2 board, and program a real board over USB.
 
 Windows, macOS and Linux. About a 25 MB download, with no toolchain to install — the C compiler
 is included.
 
-> **Status: phase 1.** Editing, building and simulating work for both languages. Programming a
-> real board is phase 2; for now use **Save .hex** and program it with STC-ISP as usual.
+> **Status: phase 2.** Editing, building and simulating work for both languages, and **Flash board**
+> programs a real board through the bundled [stcgal](https://github.com/grigorig/stcgal). Flashing is
+> the newest part: if it gives trouble, **Save .hex** and STC-ISP still work as before.
 
 ## Why it exists
 
@@ -27,6 +29,11 @@ one tool that also runs their code without a board.
 - **Virtual board** — D1–D8, K1–K4 (mouse or keys 1–4), 8-digit 7-segment display, buzzer with sound
 - **Registers** — PC, A, B, SP, PSW, ports, timers, IE and R0–R7, live while it runs
 - **Files** — open and save `.asm` and `.c`, export `.hex`
+- **Flash board** — pick the port, press Flash, switch the board off and on when asked. Nothing
+  else to install; a log of every attempt is kept in `%TEMP%\ee390-ide-flashlash.log`.
+- **Chip** — STC89C51RC, C52RC (the course board, default), C53RC, C54RD+, C55RD+, C58RD+ or
+  C516RD+. The choice sets how much flash a program may use (and, for C, how much xdata), and
+  after flashing the IDE warns if the board reports a different chip.
 - Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step
 
 Opening a `.c` file switches the IDE to C; the **Language** selector does the same for a new file.
@@ -68,7 +75,7 @@ IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside 
 ui/            the app: index.html, app.js, app.css
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
-scripts/       sync_engines.py, stage_sdcc.py
+scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
 tests/         ui-test.html, a browser check of the real UI
 ```
 
@@ -106,9 +113,9 @@ pass/fail for each check.
 
 ## Roadmap
 
-- **Phase 2 — program the board.** Port the STC ISP protocol (as implemented by
-  [stcgal](https://github.com/grigorig/stcgal)) to Rust, with a cold-start prompt and a baud-rate choice.
-  Known quirk on our boards: erasing failed at 115200 but worked at 19200.
+- **Phase 2 — program the board.** Done by bundling [stcgal](https://github.com/grigorig/stcgal),
+  with a cold-start prompt and a baud-rate choice. Known quirk on our boards: erasing failed at 115200
+  but worked at 19200.
 - **Phase 3 — debugging.** Breakpoints, stepping by source line and a watch window, for both
   languages. SDCC's `.rst` already maps every address to its C line, and `.map` gives the globals.
 - **Phase 4 — serial.** Simulate the UART, then a serial monitor that works against both the
@@ -116,6 +123,11 @@ pass/fail for each check.
 - **Phase 5 — more peripherals.** The LCD1602 first, then the ADC, clock, EEPROM and IR receiver
   the kit examples use.
 
+## Author
+
+Ibrahim Muhammed — <Ibrahim.muhammed@ejust.edu.eg>
+
 ## License
 
-MIT. See the course website repository for the teaching material licences.
+MIT © 2026 Ibrahim Muhammed; see [LICENSE](LICENSE). See the course website repository for the
+teaching material licences.

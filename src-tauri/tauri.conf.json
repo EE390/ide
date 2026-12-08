@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "EE390 IDE",
+  "productName": "8051 IDE",
   "version": "0.1.0",
   "identifier": "org.ee390.ide",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "EE 390 IDE",
+        "title": "8051 IDE",
         "width": 1320,
         "height": 900,
         "minWidth": 900,
@@ -26,10 +26,13 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
+    "publisher": "Ibrahim Muhammed",
+    "copyright": "Copyright (c) 2026 Ibrahim Muhammed. MIT License.",
     "resources": [
-      "resources/sdcc/**/*"
+      "resources/sdcc/**/*",
+      "resources/stcgal/**/*"
     ],
-    "shortDescription": "8051 IDE for EE 390",
+    "shortDescription": "IDE for the STC89 family of 8051 microcontrollers",
     "longDescription": "Write 8051 assembly, assemble it, run it on a simulated Puzhong 51 A2 board, and program a real board over USB.",
     "icon": [
       "icons/32x32.png",

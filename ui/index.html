@@ -2,12 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>EE 390 IDE</title>
+  <title>8051 IDE</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <header class="titlebar">
-    <div class="brand"><span class="mark">8051</span> EE 390 IDE</div>
+    <div class="titlebar-top">
+      <div class="brand"><span class="mark">8051</span> IDE
+        <span class="byline" id="byline">by Ibrahim Muhammed</span></div>
+      <div class="menu board-menu">
+        <label class="field">Chip <select id="chip" title="The microcontroller on your board. Sets how much flash and RAM a program may use."></select></label>
+        <label class="field">Port <select id="port"><option value="">(none)</option></select></label>
+        <button id="rescan" type="button">Rescan</button>
+        <label class="field">Baud
+          <select id="baud">
+            <option value="115200">115200</option>
+            <option value="19200" title="Use if flashing fails with a protocol error">19200</option>
+          </select>
+        </label>
+        <button id="flash" type="button" title="Assemble or compile, then program the board on the selected port">Flash board</button>
+      </div>
+    </div>
     <div class="menu">
       <button id="open" type="button">Open…</button>
       <button id="save" type="button">Save</button>
@@ -33,10 +48,6 @@
           <option value="4">Fast</option>
         </select>
       </label>
-      <span class="sep"></span>
-      <label class="field">Port <select id="port"><option value="">(none)</option></select></label>
-      <button id="rescan" type="button">Rescan</button>
-      <button id="flash" type="button" disabled title="Programming the board arrives in the next version">Flash board</button>
     </div>
   </header>
 
@@ -57,46 +68,66 @@
 
     <section class="pane board-pane">
       <div class="pane-head">
-        <span>Simulated board</span>
+        <span>Simulated board · <span id="chip-name">STC89C52RC</span></span>
         <span class="status" id="clock">0.000 s</span>
       </div>
       <div class="board-scroll">
-        <div class="block">
-          <div class="block-label">7-segment <span class="pin">P0 · select P2.2–P2.4</span></div>
-          <div class="seg-row" id="segments"></div>
-        </div>
-        <div class="block">
-          <div class="block-label">8×8 LED matrix <span class="pin">P0 · 74HC595 on P3.4–P3.6</span></div>
-          <div class="pix-grid" id="matrix"></div>
-        </div>
-        <div class="block">
-          <div class="block-label">LEDs D1–D8 <span class="pin">P2, on when LOW</span></div>
-          <div class="led-row" id="leds"></div>
-        </div>
-        <div class="block">
-          <div class="block-label">Output loads O1–O6 <span class="pin">P1.0–P1.5, on when HIGH</span></div>
-          <div class="led-row" id="loads"></div>
-        </div>
-        <div class="block">
-          <div class="block-label">Buttons <span class="pin">0 while pressed · keys 1–4</span></div>
-          <div class="key-row">
-            <button class="keybtn" data-bit="1" type="button">K1<span>P3.1</span></button>
-            <button class="keybtn" data-bit="0" type="button">K2<span>P3.0</span></button>
-            <button class="keybtn" data-bit="2" type="button">K3<span>P3.2 · INT0</span></button>
-            <button class="keybtn" data-bit="3" type="button">K4<span>P3.3 · INT1</span></button>
-          </div>
-        </div>
-        <div class="block">
-          <div class="block-label">4×4 keypad <span class="pin">rows P1.7–P1.4 · cols P1.3–P1.0</span></div>
-          <div class="pad-grid" id="keypad"></div>
-        </div>
-        <div class="block">
-          <div class="block-label">Buzzer <span class="pin">P2.5</span></div>
-          <div class="buzz" id="buzzer"><span class="dot"></span><span id="buzz-text">silent</span></div>
-        </div>
-        <div class="block">
-          <div class="block-label">Registers</div>
-          <div class="regs" id="regs"></div>
+        <div class="board">
+          <section class="sect sect-wide">
+            <h3 class="sect-title">Displays</h3>
+            <div class="sect-body displays">
+              <div class="part part-seg">
+                <div class="part-label">7-segment <span class="pin">P0 · digit select P2.2–P2.4</span></div>
+                <div class="seg-row" id="segments"></div>
+              </div>
+              <div class="part part-matrix">
+                <div class="part-label">8×8 matrix <span class="pin">P0 · 595 on P3.4–P3.6</span></div>
+                <div class="pix-grid" id="matrix"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="sect">
+            <h3 class="sect-title">Outputs</h3>
+            <div class="sect-body stack">
+              <div class="part">
+                <div class="part-label">LEDs D1–D8 <span class="pin">P2 · on when LOW</span></div>
+                <div class="led-row" id="leds"></div>
+              </div>
+              <div class="part">
+                <div class="part-label">Loads O1–O6 <span class="pin">P1.0–P1.5 · on when HIGH</span></div>
+                <div class="led-row" id="loads"></div>
+              </div>
+              <div class="part">
+                <div class="part-label">Buzzer <span class="pin">P2.5</span></div>
+                <div class="buzz" id="buzzer"><span class="dot"></span><span id="buzz-text">silent</span></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="sect">
+            <h3 class="sect-title">Inputs</h3>
+            <div class="sect-body inputs">
+              <div class="part">
+                <div class="part-label">Buttons <span class="pin">keys 1–4</span></div>
+                <div class="key-grid">
+                  <button class="keybtn" data-bit="1" type="button">K1<span>P3.1</span></button>
+                  <button class="keybtn" data-bit="0" type="button">K2<span>P3.0</span></button>
+                  <button class="keybtn" data-bit="2" type="button">K3<span>P3.2 INT0</span></button>
+                  <button class="keybtn" data-bit="3" type="button">K4<span>P3.3 INT1</span></button>
+                </div>
+              </div>
+              <div class="part">
+                <div class="part-label">4×4 keypad <span class="pin">P1</span></div>
+                <div class="pad-grid" id="keypad" title="Rows P1.7–P1.4, columns P1.3–P1.0"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="sect sect-wide">
+            <h3 class="sect-title">Registers <span class="pin">ports show pin values</span></h3>
+            <div class="sect-body regs" id="regs"></div>
+          </section>
         </div>
       </div>
     </section>
