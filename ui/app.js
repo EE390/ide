@@ -82,10 +82,11 @@
   function kb(bytes) { return (bytes / 1024).toFixed(bytes % 1024 ? 1 : 0) + " KB"; }
 
   var el = {};
-  ["open", "save", "saveas", "assemble", "savehex", "run", "step", "reset", "speed",
-   "port", "rescan", "flash", "baud", "filename", "build-status", "source", "gutter", "output",
-   "clock", "leds", "loads", "segments", "matrix", "keypad", "regs", "buzzer", "buzz-text",
-   "lang", "tabs", "listing", "chip", "chip-name", "byline"]
+  ["open", "save", "saveas", "assemble", "savehex", "run", "step", "step-over", "step-into", "step-out",
+   "reset", "speed", "port", "rescan", "flash", "baud", "filename", "build-status", "debug-status",
+   "source", "gutter", "output", "clock", "leds", "loads", "segments", "matrix", "keypad", "regs",
+   "buzzer", "buzz-text", "lang", "tabs", "listing", "chip", "chip-name", "byline",
+   "watch-panel", "watch-rows", "watch-form", "watch-input"]
     .forEach(function (id) { el[id] = document.getElementById(id); });
 
   var emu = null, built = null, running = false, rafId = null, lastFrame = 0;
@@ -114,6 +115,23 @@
     running: function () { return running; },
     simTime: function () { return emu ? emu.time() : 0; },
     port: function () { return el.port.value; }
+  }) : null;
+
+  /* The debugger (debug.js). The source map belongs to the program on the board, so it
+     is replaced only when a build puts a new program there. */
+  var Debug = window.EE390Debug;
+  var debugMap = null;
+  var breakpoints = {};                     // line -> true
+  var bpAddr = new Uint8Array(0x10000);     // the same, as code addresses
+  var stepUntil = null;                     // a stepping command's stop rule while it runs
+  var skipBp = false;                       // the next slice starts on the instruction it stopped at
+  var stoppedAt = -1;                       // the PC where the program last stopped
+  var stopLine = 0;                         // the line shown as current; 0 for none
+  var lineCount = 1;                        // so edits can carry breakpoints with their lines
+  var watch = Debug ? Debug.attachWatch({
+    rows: el["watch-rows"],
+    lang: function () { return lang; },
+    changed: function () { if (emu) watch.update(emu); }
   }) : null;
 
   /* ---------------------------------------------------------------- board
@@ -372,6 +390,7 @@
     }).join("");
     el.clock.textContent = emu.time().toFixed(3) + " s · " + emu.cycles.toLocaleString() + " cycles";
     if (monitor) monitor.update();
+    if (watch) watch.update(emu);
   }
 
   /* ---------------------------------------------------------------- sound */
@@ -419,11 +438,114 @@
   /* ---------------------------------------------------------------- editor */
 
   function gutter() {
-    var n = el.source.value.split("\n").length, out = [];
-    for (var i = 1; i <= n; i++) out.push(i);
-    el.gutter.textContent = out.join("\n");
+    drawGutter();
     /* Every change of the text, typed or loaded, comes through here. */
     if (editor) editor.refresh();
+  }
+
+  /* The map describes the text that was built; once that text is edited, its lines no
+     longer match the program on the board until the next build. */
+  function mapFresh() { return !!debugMap && !dirty; }
+
+  /* Line numbers, with a dot for each breakpoint (hollow when no code follows it, so it
+     can never stop) and the current line marked. */
+  function drawGutter() {
+    var n = el.source.value.split("\n").length, out = [];
+    lineCount = n;
+    for (var i = 1; i <= n; i++) {
+      var cls = breakpoints[i] ? (mapFresh() && !debugMap.starts[i] ? "bp off" : "bp") : "";
+      if (i === stopLine) cls += " cur";
+      out.push("<div data-line='" + i + "'" + (cls ? " class='" + cls.trim() + "'" : "") + ">" + i + "</div>");
+    }
+    el.gutter.innerHTML = out.join("");
+    el.gutter.scrollTop = el.source.scrollTop;
+  }
+
+  /* A breakpoint on a line with no code (blank, a comment, a label alone, "while (1) {")
+     moves to the next line that has some, which is where it would stop anyway. */
+  function placeBreakpoints() {
+    if (mapFresh()) {
+      var next = {};
+      Object.keys(breakpoints).forEach(function (l) { next[Debug.codeLine(debugMap, +l) || +l] = true; });
+      breakpoints = next;
+    }
+    bpAddr.fill(0);
+    if (debugMap) {
+      Object.keys(breakpoints).forEach(function (l) {
+        (debugMap.starts[l] || []).forEach(function (a) { bpAddr[a] = 1; });
+      });
+    }
+    drawGutter();
+  }
+
+  function toggleBreakpoint(line) {
+    if (line < 1 || line > lineCount) return;
+    if (breakpoints[line]) delete breakpoints[line];
+    else breakpoints[mapFresh() ? Debug.codeLine(debugMap, line) || line : line] = true;
+    placeBreakpoints();
+  }
+
+  function clearBreakpoints() {
+    breakpoints = {};
+    placeBreakpoints();
+  }
+
+  /* Keep breakpoints on their lines as lines are added or removed above them. An edit
+     changes the line count only around the caret, so the caret says where it happened. */
+  function shiftBreakpoints() {
+    var text = el.source.value, n = text.split("\n").length, delta = n - lineCount;
+    if (!delta || !Object.keys(breakpoints).length) return;
+    var caret = text.slice(0, el.source.selectionStart).split("\n").length;
+    var lines = text.split("\n"), next = {};
+    var from = delta > 0 ? caret - delta : caret;       // the line the edit started on
+    /* Enter at the start of a line pushes that line down: its breakpoint goes with it. */
+    if (delta > 0 && !(lines[from - 1] || "").trim()) from--;
+    Object.keys(breakpoints).forEach(function (k) {
+      var l = +k;
+      if (l <= from) next[l] = true;
+      else if (delta < 0 && l <= from - delta) next[from] = true;   // a joined line keeps one
+      else next[l + delta] = true;
+    });
+    breakpoints = next;
+  }
+
+  function caretLine() {
+    return el.source.value.slice(0, el.source.selectionStart).split("\n").length;
+  }
+
+  function hex4(v) { return ("000" + v.toString(16).toUpperCase()).slice(-4) + "H"; }
+
+  /* The program has stopped (a breakpoint, a finished step, Pause) or been reset: show
+     where it is. reason is null for a reset, which marks the line without a message. */
+  function showStopped(reason) {
+    if (!emu) return;
+    stoppedAt = emu.pc;
+    var line = mapFresh() ? debugMap.lineOf[emu.pc] : 0;
+    stopLine = line;
+    drawGutter();
+    if (editor) {
+      editor.setMarks(line ? [{ line: line, cls: "cur" }] : []);
+      if (line && reason) editor.reveal(line);
+    }
+    var what = { breakpoint: "Breakpoint", step: "Stepped", pause: "Paused" }[reason] || "";
+    var place = line ? "line " + line
+      : !debugMap || dirty ? "at " + hex4(emu.pc)
+      : debugMap.lang === "c" ? "outside your code, at " + hex4(emu.pc) + " (library or startup)"
+      : "at " + hex4(emu.pc) + ", which no line assembled to";
+    el["debug-status"].textContent = what ? what + " · " + place : "";
+    /* Stopping to look is what the watch list is for; a listing the student chose stays. */
+    if ((reason === "breakpoint" || reason === "step") && activeTab === "messages") {
+      activeTab = "watch";
+      showTabs();
+    } else if (activeTab === "rst") showTabs();
+  }
+
+  function clearStop() {
+    stopLine = 0;
+    drawGutter();
+    if (editor) editor.setMarks([]);
+    el["debug-status"].textContent = "";
+    if (activeTab === "rst") showTabs();
   }
 
   function say(html, cls) {
@@ -431,6 +553,8 @@
   }
 
   function showErrors(errors) {
+    /* Errors are no use behind another tab. */
+    if (activeTab !== "messages") { activeTab = "messages"; showTabs(); }
     var keil = errors.some(function (e) { return e.hint; });
     el.output.innerHTML = (keil
       ? "<div class='hint fix'><button type='button' data-fix='keil'>Convert Keil code to SDCC</button>" +
@@ -452,35 +576,46 @@
     el.filename.textContent = name + (fileDirty ? " •" : "");
   }
 
-  /* The .rst, .map and .mem tabs. MP3 asks students to read all three, so they are
-     part of the interface rather than files to go hunting for on disk. */
+  /* The editor's bottom panel. Messages and Watch in both languages; for C, also SDCC's
+     .rst, .map and .mem: MP3 asks students to read all three, so they are part of the
+     interface rather than files to go hunting for on disk. */
   var TABS = [
     { key: "messages", label: "Messages" },
-    { key: "rst", label: "Listing (.rst)" },
-    { key: "map", label: "Map (.map)" },
-    { key: "mem", label: "Memory (.mem)" }
+    { key: "watch", label: "Watch" },
+    { key: "rst", label: "Listing (.rst)", file: true },
+    { key: "map", label: "Map (.map)", file: true },
+    { key: "mem", label: "Memory (.mem)", file: true }
   ];
   var activeTab = "messages";
 
   function showTabs() {
-    var has = !!(listings.rst || listings.map || listings.mem);
-    el.tabs.hidden = !has;
-    if (!has) {
-      activeTab = "messages";
-      el.listing.hidden = true;
-      el.output.hidden = false;
-      return;
-    }
-    el.tabs.innerHTML = TABS.map(function (t) {
-      var empty = t.key !== "messages" && !listings[t.key];
+    var tabs = TABS.filter(function (t) { return !t.file || lang === "c"; });
+    var current = tabs.filter(function (t) { return t.key === activeTab; })[0];
+    if (!current || (current.file && !listings[current.key])) activeTab = "messages";
+    el.tabs.innerHTML = tabs.map(function (t) {
+      var empty = t.file && !listings[t.key];
       return "<button type='button' data-tab='" + t.key + "'" +
         (t.key === activeTab ? " class='on'" : "") + (empty ? " disabled" : "") + ">" +
         escapeHtml(t.label) + "</button>";
     }).join("");
-    var showing = activeTab !== "messages";
+    var showing = activeTab !== "messages" && activeTab !== "watch";
+    el.output.hidden = activeTab !== "messages";
+    el["watch-panel"].hidden = activeTab !== "watch";
     el.listing.hidden = !showing;
-    el.output.hidden = showing;
-    if (showing) el.listing.textContent = listings[activeTab] || "";
+    if (!showing) return;
+    var text = listings[activeTab] || "";
+    /* Stopped in C: mark the instruction under the PC, so the step can be followed
+       through the assembly SDCC wrote for each line. */
+    var row = activeTab === "rst" && emu && !running && mapFresh() && Debug ? Debug.rstRow(text, emu.pc) : -1;
+    if (row < 0) { el.listing.textContent = text; return; }
+    el.listing.innerHTML = text.split("\n").map(function (l, i) {
+      return i === row ? "<span class='cur-row'>" + escapeHtml(l) + "</span>" : escapeHtml(l);
+    }).join("\n");
+    var mark = el.listing.querySelector(".cur-row");
+    var top = mark.offsetTop, view = el.listing.clientHeight;
+    if (top < el.listing.scrollTop || top > el.listing.scrollTop + view - 20) {
+      el.listing.scrollTop = Math.max(0, top - view / 3);
+    }
   }
 
   function setLang(next) {
@@ -503,8 +638,12 @@
 
   /* Put a finished ROM on the board. Both languages converge here, so the
      simulator, the registers and the run loop never learn which one produced it. */
-  function startEmu(rom) {
+  function startEmu(rom, map) {
     emu = new EmuLib.Emu(rom);
+    debugMap = map || null;
+    stepUntil = null;
+    stoppedAt = -1;
+    if (watch) watch.setMap(debugMap);
     emu.wirePins = function (addr, latch) {
       return addr === A.P1 ? keypadPins(latch) : 0xFF;
     };
@@ -521,6 +660,11 @@
     if (monitor) monitor.programStarted();
     emu.markWindow();
     refreshBoard();
+    placeBreakpoints();
+    /* Mark where the program starts, then forget it: a breakpoint there must still stop
+       the first Run, which it would not if this counted as having stopped there. */
+    showStopped(null);
+    stoppedAt = -1;
     return emu;
   }
 
@@ -578,7 +722,7 @@
     showTabs();
     var rom = new Uint8Array(0x10000).fill(0xFF);
     Object.keys(res.code).forEach(function (a) { rom[a] = res.code[a]; });
-    startEmu(rom);
+    startEmu(rom, Debug ? Debug.fromAsm(res) : null);
     el["build-status"].textContent = res.bytesUsed + " bytes";
     say("Assembled: " + res.bytesUsed + " bytes, no errors.");
     return emu;
@@ -618,7 +762,7 @@
       built = { hex: res.ihx, bytesUsed: img.top + 1, rst: res.rst, map: res.map, mem: res.mem };
       /* Edits typed while SDCC ran are not in this build. */
       dirty = el.source.value !== source;
-      startEmu(img.rom);
+      startEmu(img.rom, Debug ? Debug.fromRst(res.rst) : null);
       el["build-status"].textContent = built.bytesUsed + " bytes";
       /* SDCC warns on stderr while still succeeding; those are worth showing. */
       if (errors.length) showErrors(errors);
@@ -772,19 +916,73 @@
 
   /* ---------------------------------------------------------------- run loop */
 
-  function setRunning(state) {
+  /* reason says why a running program stopped ("breakpoint", "step", "pause");
+     it is shown where the program now stands. */
+  function setRunning(state, reason) {
+    var was = running;
     running = state;
     el.run.textContent = state ? "❚❚ Pause" : "▶ Run";
     el.run.classList.toggle("primary", !state);
     if (state) {
       lastFrame = performance.now();
       if (emu) emu.markWindow();
+      clearStop();
       rafId = requestAnimationFrame(frame);
     } else {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = null;
+      stepUntil = null;
       updateSound([]);
+      if (was || reason) showStopped(reason || "pause");
     }
+  }
+
+  /* One slice of simulated time, stopping early at a breakpoint or when a stepping
+     command is done. Returns why it stopped early, or null. */
+  function runSlice(seconds, cap) {
+    var skip = skipBp;
+    skipBp = false;
+    if (!Debug) { emu.runFor(seconds, cap); return null; }
+    return Debug.run(emu, seconds, cap, bpAddr, stepUntil, skip);
+  }
+
+  /* Let the program go: Run (until is null) or a stepping command (until is its stop
+     rule). Resuming from a stop runs the instruction under the PC even if it has a
+     breakpoint; a step always does, or it could never leave one. */
+  function go(until) {
+    stepUntil = until || null;
+    skipBp = !!until || emu.pc === stoppedAt;
+    if (watch) watch.resume(emu);
+    if (until) {
+      /* Most steps take a few instructions: finish them now, so the new line shows at
+         once. A step that takes longer (over a delay loop, say) carries on in the frame
+         loop, with the board live and Pause to stop it. */
+      var reason;
+      emu.markWindow();
+      try {
+        reason = runSlice(0.02, 200000);
+      } catch (e) {
+        stepUntil = null;
+        showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]);
+        refreshBoard();
+        showStopped("pause");
+        return;
+      }
+      if (reason) {
+        stepUntil = null;
+        refreshBoard();
+        showStopped(reason);
+        return;
+      }
+    }
+    setRunning(true);
+  }
+
+  /* A stepping command from a button or key. While the program runs, the first press
+     only stops it, so the student sees where it was before choosing the next step. */
+  function stepCommand(kind) {
+    if (running) { setRunning(false); return; }
+    whenBuilt(function () { go(Debug ? Debug.stepper(debugMap, emu, kind) : null); });
   }
 
   function frame(now) {
@@ -792,8 +990,9 @@
     var wall = Math.min((now - lastFrame) / 1000, 0.05);
     lastFrame = now;
     emu.markWindow();
+    var reason;
     try {
-      emu.runFor(wall * parseFloat(el.speed.value), 400000);
+      reason = runSlice(wall * parseFloat(el.speed.value), 400000);
     } catch (e) {
       setRunning(false);
       showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]);
@@ -802,6 +1001,7 @@
     var lamps = integrate();
     updateSound(buzzerEdges());
     refreshBoard(lamps);
+    if (reason) { setRunning(false, reason); return; }
     rafId = requestAnimationFrame(frame);
   }
 
@@ -817,6 +1017,7 @@
       return invoke("read_text_file", { path: path }).then(function (text) {
         setRunning(false);
         el.source.value = text.replace(/\r\n?/g, "\n");
+        breakpoints = {};
         filePath = path;
         fileDirty = false;
         dirty = true;
@@ -997,27 +1198,39 @@
     whenBuilt(function () {
       ensureAudio();
       try { if (audio && audio.state === "suspended") audio.resume(); } catch (e) { /* ignore */ }
-      setRunning(true);
+      go(null);
     });
   });
 
-  el.step.addEventListener("click", function () {
-    if (running) setRunning(false);
-    whenBuilt(function () {
-      emu.markWindow();
-      try { emu.step(); } catch (e) { showErrors([{ line: 1, message: "stopped: " + (e.message || e) }]); }
-      refreshBoard();
-    });
-  });
+  el.step.addEventListener("click", function () { stepCommand("instr"); });
+  el["step-over"].addEventListener("click", function () { stepCommand("over"); });
+  el["step-into"].addEventListener("click", function () { stepCommand("into"); });
+  el["step-out"].addEventListener("click", function () { stepCommand("out"); });
 
   el.reset.addEventListener("click", function () { setRunning(false); build(); });
 
+  el.gutter.addEventListener("click", function (e) {
+    var row = e.target.closest && e.target.closest("[data-line]");
+    if (row) toggleBreakpoint(+row.getAttribute("data-line"));
+  });
+
   el.source.addEventListener("input", function () {
-    gutter();
+    shiftBreakpoints();
     dirty = true;
+    gutter();
     fileDirty = true;
     title();
     el["build-status"].textContent = "edited";
+    /* The lines no longer match the program on the board. */
+    if (stopLine || el["debug-status"].textContent) clearStop();
+  });
+
+  el["watch-form"].addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!watch) return;
+    watch.add(el["watch-input"].value);
+    el["watch-input"].value = "";
+    if (emu) watch.update(emu);
   });
   el.source.addEventListener("scroll", function () { el.gutter.scrollTop = el.source.scrollTop; });
 
@@ -1035,6 +1248,7 @@
     /* Only swap the text when it is still the starter, so nobody loses work. */
     if (untouched && !filePath) {
       el.source.value = next === "c" ? STARTER_C : STARTER;
+      breakpoints = {};
       gutter();
       fileDirty = false;
       title();
@@ -1105,9 +1319,22 @@
     /* The shortcuts work everywhere, the editor included, where students spend their time. */
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); openFile(); return; }
+    /* The debugger's keys are Visual Studio's and VS Code's. Holding a step key repeats
+       the step, as it does there. */
+    if (e.key === "F10") { e.preventDefault(); stepCommand("over"); return; }
+    if (e.key === "F11") {
+      e.preventDefault();
+      stepCommand(e.shiftKey ? "out" : e.ctrlKey ? "instr" : "into");
+      return;
+    }
     if (e.repeat) return;
     if (e.key === "F5") { e.preventDefault(); el.run.click(); return; }
-    if (e.key === "F10") { e.preventDefault(); el.step.click(); return; }
+    if (e.key === "F9") {
+      e.preventDefault();
+      if (e.ctrlKey && e.shiftKey) clearBreakpoints();
+      else toggleBreakpoint(caretLine());
+      return;
+    }
     /* Typing in the editor or the serial monitor is text, not presses of K1–K4. */
     if (/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)) return;
     if (KEYMAP.hasOwnProperty(e.key)) press(KEYMAP[e.key], true);
@@ -1118,15 +1345,28 @@
 
   /* exposed for the automated tests */
   window.EE390Ide = {
+    /* Run for a while as Run would, breakpoints included; returns why it stopped early. */
     advance: function (seconds) {
-      if (!emu) return 0;
+      if (!emu) return null;
       emu.markWindow();
-      emu.runFor(seconds, 4000000);
+      stepUntil = null;
+      skipBp = emu.pc === stoppedAt;
+      if (watch) watch.resume(emu);
+      var reason = runSlice(seconds, 4000000);
       var lamps = integrate();
       updateSound(buzzerEdges());
       refreshBoard(lamps);
-      return emu.cycles;
+      if (reason) showStopped(reason);
+      return reason;
     },
+    step: stepCommand,
+    toggleBreakpoint: toggleBreakpoint,
+    clearBreakpoints: clearBreakpoints,
+    breakpoints: function () { return Object.keys(breakpoints).map(Number).sort(function (a, b) { return a - b; }); },
+    stopLine: function () { return stopLine; },
+    debugMap: function () { return debugMap; },
+    watchList: function () { return watch ? watch.list(emu) : []; },
+    addWatch: function (text) { if (watch) { watch.add(text); if (emu) watch.update(emu); } },
     press: press,
     padPress: padPress,
     build: build,

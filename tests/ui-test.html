@@ -195,6 +195,291 @@ function start() {
       pickChip("STC89C52RC");
       check("chip choice restored", w.EE390Ide.chip().name === "STC89C52RC" && /too big/.test(status()), status());
 
+      // ---- debugger: assembly, through the interface ---------------------------
+      var I = w.EE390Ide;
+      function dstatus() { return d.getElementById("debug-status").textContent; }
+      function watched(name) {
+        var row = I.watchList().filter(function (r) { return r.name === name; })[0];
+        return row ? row.value : "(not listed)";
+      }
+      src.value = ["COUNT   DATA 30H",         // 1
+                   "        ORG 0000H",        // 2
+                   "        MOV COUNT, #0",    // 3
+                   "",                         // 4
+                   "LOOP:   INC COUNT",        // 5
+                   "        LCALL SUB",        // 6
+                   "        SJMP LOOP",        // 7
+                   "SUB:    MOV A, COUNT",     // 8
+                   "        RET",              // 9
+                   "        END"].join(NL);    // 10
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("assemble").click();
+      I.clearBreakpoints();
+      d.querySelector('#gutter [data-line="4"]').click();
+      check("breakpoint on a blank line moves to the next line with code", I.breakpoints().join() === "5",
+            I.breakpoints().join());
+      check("gutter shows the breakpoint", d.querySelector('#gutter [data-line="5"]').classList.contains("bp"));
+      var why = I.advance(0.01);
+      check("Run stops at the breakpoint", why === "breakpoint" && I.stopLine() === 5 && /Breakpoint · line 5/.test(dstatus()),
+            why + " / line " + I.stopLine() + " / " + dstatus());
+      check("current line marked in the editor", !!d.querySelector('.code-area .line-mark.cur[data-line="5"]') &&
+            d.querySelector('#gutter [data-line="5"]').classList.contains("cur"));
+      check("watch lists DATA symbols", watched("COUNT") === "0 (00H)", watched("COUNT"));
+      I.step("over");
+      check("step over a plain line", I.stopLine() === 6 && watched("COUNT") === "1 (01H)",
+            "line " + I.stopLine() + ", COUNT " + watched("COUNT"));
+      check("changed values marked", !!d.querySelector("#watch-rows tr.changed"));
+      var sp = I.emu().sfr[0x81];
+      I.step("over");
+      check("step over a call runs it and stops after", I.stopLine() === 7 && I.emu().sfr[0xE0] === 1 && I.emu().sfr[0x81] === sp,
+            "line " + I.stopLine() + ", A " + I.emu().sfr[0xE0] + ", SP " + I.emu().sfr[0x81]);
+      I.step("into");
+      check("step into follows a jump", I.stopLine() === 5, "line " + I.stopLine());
+      why = I.advance(0.01);
+      check("Run leaves a breakpoint and comes back to it", why === "breakpoint" && I.stopLine() === 5 &&
+            watched("COUNT") === "2 (02H)", why + " / " + watched("COUNT"));
+      I.step("over");
+      I.step("into");
+      check("step into enters the subroutine", I.stopLine() === 8, "line " + I.stopLine());
+      I.step("out");
+      check("step out returns to the caller", I.stopLine() === 7 && I.emu().sfr[0x81] === sp,
+            "line " + I.stopLine() + ", SP " + I.emu().sfr[0x81]);
+      I.step("instr");
+      check("instruction step", I.stopLine() === 5 && /Stepped · line 5/.test(dstatus()), dstatus());
+
+      I.addWatch("R0");
+      I.addWatch("X:0100H,2");
+      I.addWatch("nothing");
+      var r0Where = Array.prototype.filter.call(d.querySelectorAll("#watch-rows tr[data-i]"), function (tr) {
+        return tr.querySelector(".name").textContent === "R0";
+      })[0];
+      check("a watched register is just named", !!r0Where && r0Where.querySelector(".where").textContent === "R0" &&
+            !r0Where.querySelector(".where").title, r0Where && r0Where.querySelector(".where").textContent);
+      check("watch expressions", watched("R0") === "0 (00H)" && watched("X:0100H,2") === "0 (0000H)" &&
+            /no variable named nothing/.test(watched("nothing")),
+            [watched("R0"), watched("X:0100H,2"), watched("nothing")].join(" | "));
+
+      // a breakpoint on the very first instruction stops the first Run, then lets go
+      I.clearBreakpoints();
+      I.toggleBreakpoint(3);
+      d.getElementById("reset").click();
+      why = I.advance(0.01);
+      check("breakpoint at the reset address stops the first Run", why === "breakpoint" && I.emu().cycles === 0 &&
+            I.stopLine() === 3, why + ", " + I.emu().cycles + " cycles");
+      I.clearBreakpoints();
+      I.toggleBreakpoint(5);
+      why = I.advance(0.01);
+      check("and Run goes on from there", why === "breakpoint" && I.stopLine() === 5, why + " / line " + I.stopLine());
+
+      // breakpoints stay with their lines as lines are added above
+      src.value = NL + src.value;
+      src.setSelectionRange(1, 1);
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      check("breakpoint follows its line", I.breakpoints().join() === "6" && I.stopLine() === 0,
+            I.breakpoints().join() + ", current line " + I.stopLine());
+      d.querySelector('#gutter [data-line="6"]').click();
+      check("clicking the dot clears it", I.breakpoints().length === 0, I.breakpoints().join());
+
+      // a timer interrupt firing every few cycles must not drag stepping into its handler
+      src.value = ["        ORG 0000H",          // 1
+                   "        LJMP MAIN",          // 2
+                   "        ORG 000BH",          // 3
+                   "        INC R7",             // 4  the handler
+                   "        RETI",               // 5
+                   "MAIN:   MOV TMOD, #02H",     // 6
+                   "        MOV TH0, #0F0H",     // 7
+                   "        MOV TL0, #0F0H",     // 8
+                   "        MOV IE, #82H",       // 9
+                   "        SETB TR0",           // 10
+                   "L:      NOP",                // 11
+                   "        NOP",                // 12
+                   "        SJMP L",             // 13
+                   "        END"].join(NL);
+      src.dispatchEvent(new w.Event("input", { bubbles: true }));
+      d.getElementById("assemble").click();
+      var seen = [];
+      for (var k = 0; k < 60; k++) { I.step("into"); seen.push(I.stopLine()); }
+      check("stepping runs interrupt handlers through", seen.indexOf(4) < 0 && seen.indexOf(5) < 0 && I.emu().rget(7) > 0,
+            "lines " + seen.join(",") + "; handler ran " + I.emu().rget(7) + " times");
+      I.toggleBreakpoint(4);
+      why = I.advance(0.01);
+      check("a breakpoint in a handler still stops", why === "breakpoint" && I.stopLine() === 4, why + " / line " + I.stopLine());
+      I.clearBreakpoints();
+    })
+
+    // ---- debugger: C, from a real SDCC build (tests/fixtures/debug-sample.*) -------
+    .then(function () {
+      return Promise.all(["debug-sample.rst", "debug-sample.ihx"].map(function (f) {
+        return fetch("fixtures/" + f).then(function (r) { return r.text(); });
+      }));
+    })
+    .then(function (files) {
+      var Dbg = w.EE390Debug, map = Dbg.fromRst(files[0]);
+      function vars(list) { return list.map(function (v) { return v.name; }).join(","); }
+      function func(name) { return map.funcs.filter(function (f) { return f.name === name; })[0]; }
+      function local(f, name) { return f.locals.filter(function (l) { return l.name === name; })[0]; }
+
+      check("C lines read from the .rst", map.starts[14] && map.starts[13] && map.lineOf[map.starts[14][0]] === 14,
+            "lines with code: " + map.lines.join(","));
+      check("every line with code found, and only those", map.lines.join() === "4,5,6,9,11,13,14,15,16,17,18,19",
+            map.lines.join());
+      check("breakpoint on a declaration-only line moves on", Dbg.codeLine(map, 7) === 9 && Dbg.codeLine(map, 10) === 11,
+            Dbg.codeLine(map, 7) + ", " + Dbg.codeLine(map, 10));
+      check("globals found, locals and parameters kept out", vars(map.vars) === "big,flag,buf", vars(map.vars));
+      var big = map.vars[0], flag = map.vars[1], buf = map.vars[2];
+      check("global placement read", big.space === "data" && big.size === 4 && flag.space === "bit" &&
+            buf.space === "xdata" && buf.size === 16, JSON.stringify(map.vars));
+      var work = func("work"), add = func("add");
+      check("functions and their code found", vars(map.funcs) === "add,rec,work,tick,main" &&
+            Dbg.funcAt(map, map.starts[14][0]) === work, vars(map.funcs));
+      check("locals in memory resolved", local(work, "sum").space === "data" && local(work, "sum").size === 2 &&
+            local(work, "calls").size === 1 && local(work, "arr").size === 3, JSON.stringify(work.locals));
+      check("locals in registers, low byte first", local(work, "j").regs.join() === "2" &&
+            local(add, "a").regs.join() === "6,7", JSON.stringify(add.locals));
+      check("optimised-away locals marked", local(work, "p").gone === true && local(func("rec"), "k").gone === true);
+      check("value formats", Dbg.format([0xA0, 0x86, 0x01, 0x00], "auto", "c") === "100000 (0x000186A0)" &&
+            Dbg.format([0xFF, 0xFF], "signed", "c") === "-1" && Dbg.format([0, 0, 0xC0, 0x3F], "float", "c") === "1.5" &&
+            Dbg.format([0x48, 0x69, 0x0A], "char", "c") === "'Hi\\n'" && Dbg.format([0x0C], "auto", "asm") === "12 (0CH)",
+            Dbg.format([0x48, 0x69, 0x0A], "char", "c"));
+
+      // run the real program on the processor, as the IDE does
+      var Emu = w.EE390Emu, e = new Emu.Emu(Emu.loadHex(files[1]).rom);
+      var bp = new Uint8Array(0x10000);
+      map.starts[14].forEach(function (a) { bp[a] = 1; });
+      var why = Dbg.run(e, 0.5, 0, bp, null, false);
+      check("C breakpoint hit", why === "breakpoint" && map.lineOf[e.pc] === 14, why + " at " + e.pc.toString(16));
+      function val(f, name) { return Dbg.format(Dbg.readBytes(e, local(f, name)), "auto", "c"); }
+      check("C globals initialised and read", Dbg.format(Dbg.readBytes(e, big), "auto", "c") === "100000 (0x000186A0)",
+            Dbg.format(Dbg.readBytes(e, big), "auto", "c"));
+      check("C locals read", val(work, "sum") === "3 (0x0003)" && val(work, "j") === "3 (0x03)",
+            "sum " + val(work, "sum") + ", j " + val(work, "j"));
+      function step(kind) { return Dbg.run(e, 0.5, 0, bp, Dbg.stepper(map, e, kind), true); }
+      step("over");
+      check("C step over", map.lineOf[e.pc] === 15, "line " + map.lineOf[e.pc]);
+
+      // Line 13 is a whole loop: it pushes registers around a call to add(), and jumps back
+      // into its own middle. Step over runs all three passes and stops on line 14.
+      bp.fill(0);
+      map.starts[13].forEach(function (a) { bp[a] = 1; });
+      e = new Emu.Emu(Emu.loadHex(files[1]).rom);
+      Dbg.run(e, 0.5, 0, bp, null, false);
+      bp.fill(0);
+      step("over");
+      check("C step over a one-line loop that calls a function", map.lineOf[e.pc] === 14 && val(work, "sum") === "3 (0x0003)",
+            "line " + map.lineOf[e.pc] + ", sum " + val(work, "sum"));
+      e = new Emu.Emu(Emu.loadHex(files[1]).rom);
+      map.starts[13].forEach(function (a) { bp[a] = 1; });
+      Dbg.run(e, 0.5, 0, bp, null, false);
+      bp.fill(0);
+      var path = [];
+      for (var k = 0; k < 4 && map.lineOf[e.pc] !== 5; k++) { step("into"); path.push(map.lineOf[e.pc]); }
+      check("C step into enters add(), passing through library code", map.lineOf[e.pc] === 5, path.join(","));
+      check("C locals of the function the PC is in", Dbg.funcAt(map, e.pc) === add);
+      var tb = d.createElement("tbody");
+      var wv = Dbg.attachWatch({ rows: tb, lang: function () { return "c"; } });
+      wv.setMap(map);
+      wv.update(e);
+      var aRow = Array.prototype.filter.call(tb.querySelectorAll("tr[data-i]"), function (tr) {
+        return tr.querySelector(".name").textContent === "a";
+      })[0];
+      var aWhere = aRow && aRow.querySelector(".where");
+      check("C register locals labelled", !!aWhere && aWhere.textContent === "r6 r7 · register" &&
+            /only the variable's while it is in use/.test(aWhere.title), aWhere && aWhere.textContent);
+      step("out");
+      check("C step out returns to the calling line", map.lineOf[e.pc] === 13 && Dbg.funcAt(map, e.pc) === work,
+            "line " + map.lineOf[e.pc]);
+      var row = Dbg.rstRow(files[0], e.pc);
+      check(".rst row found for the PC", row > 0 && files[0].split("\n")[row].indexOf(("000" + e.pc.toString(16).toUpperCase()).slice(-6)) > 0,
+            row);
+    })
+
+    // ---- debugger: C, through the interface -----------------------------------
+    // A second copy of the app, given a stand-in for the desktop bridge whose compile_c
+    // returns the fixture build, so the C path runs without a compiler.
+    .then(function () {
+      return Promise.all(["../ui/index.html", "fixtures/debug-sample.c", "fixtures/debug-sample.rst",
+                          "fixtures/debug-sample.ihx"].map(function (f) {
+        return fetch(f).then(function (r) { return r.text(); });
+      }));
+    })
+    .then(function (files) {
+      window.fixtureBuild = { ok: true, stdout: "", stderr: "", ihx: files[3], rst: files[2], map: "", mem: "" };
+      var bridge = "<base href='/ui/'><script>window.__TAURI__ = {" +
+        "core: { invoke: function (cmd) {" +
+        "  if (cmd === 'compile_c') return Promise.resolve(parent.fixtureBuild);" +
+        "  if (cmd === 'list_serial_ports') return Promise.resolve([]);" +
+        "  if (cmd === 'app_version') return Promise.resolve('test');" +
+        "  return Promise.reject(new Error('not in the test: ' + cmd)); } }," +
+        "event: { listen: function () { return Promise.resolve(function () {}); } } };<\/script>";
+      var f2 = document.createElement("iframe");
+      f2.style.cssText = "width:1300px;height:900px;border:1px solid #ccc";
+      f2.srcdoc = files[0].replace("<head>", "<head>" + bridge);
+      return new Promise(function (resolve) {
+        f2.onload = function () { resolve({ frame: f2, source: files[1] }); };
+        document.body.appendChild(f2);
+      });
+    })
+    .then(function (c) {
+      var w2 = c.frame.contentWindow, d2 = c.frame.contentDocument, I2 = w2.EE390Ide;
+      w2.addEventListener("error", function (e) { errs.push("C frame: " + e.message); });
+      I2.setLang("c");
+      var src2 = d2.getElementById("source");
+      src2.value = c.source;
+      src2.dispatchEvent(new w2.Event("input", { bubbles: true }));
+      return I2.build().then(function () { return { w2: w2, d2: d2, I2: I2 }; });
+    })
+    .then(function (c) {
+      var d2 = c.d2, I2 = c.I2;
+      function st() { return d2.getElementById("debug-status").textContent; }
+      function row(name) {
+        return I2.watchList().filter(function (r) { return r.name === name; })[0] || { value: "(not listed)", group: "" };
+      }
+      function whereOf(name) {
+        var tr = Array.prototype.filter.call(d2.querySelectorAll("#watch-rows tr[data-i]"), function (t) {
+          return t.querySelector(".name").textContent.split(" ")[0] === name;
+        })[0];
+        return tr ? tr.querySelector(".where").textContent : "(no row)";
+      }
+      check("C build through the interface", /bytes/.test(d2.getElementById("build-status").textContent) && !!I2.debugMap(),
+            d2.getElementById("build-status").textContent);
+      var tabs = Array.prototype.map.call(d2.querySelectorAll("#tabs button"), function (b) { return b.textContent; });
+      check("C tabs: messages, watch and the listings", tabs.join("|") === "Messages|Watch|Listing (.rst)|Map (.map)|Memory (.mem)",
+            tabs.join("|"));
+      I2.toggleBreakpoint(7);
+      check("C breakpoint on a function's opening line moves to its first statement", I2.breakpoints().join() === "9",
+            I2.breakpoints().join());
+      I2.clearBreakpoints();
+      I2.toggleBreakpoint(14);
+      var why = I2.advance(0.5);
+      check("C Run stops at the breakpoint", why === "breakpoint" && I2.stopLine() === 14 && /Breakpoint · line 14/.test(st()),
+            why + " / " + st());
+      check("stopping brings the watch list forward", !d2.getElementById("watch-panel").hidden);
+      check("C watch: globals", row("big").value === "100000 (0x000186A0)" && row("big").group === "Globals" &&
+            row("flag").value === "0", row("big").value + " / " + row("flag").value);
+      check("C watch: locals of the current function", row("sum").value === "3 (0x0003)" && row("sum").group === "In work()" &&
+            row("j").value === "3 (0x03)", row("sum").group + ": sum " + row("sum").value + ", j " + row("j").value);
+      check("C watch: register and removed locals labelled", whereOf("j") === "r2 · register" &&
+            /removed/.test(row("p").value), whereOf("j") + " / " + row("p").value);
+      I2.step("over");
+      I2.step("over");
+      check("C step over", I2.stopLine() === 16 && row("big").value === "100003 (0x000186A3)", I2.stopLine() + " / " + row("big").value);
+      I2.step("out");
+      check("C step out to main", I2.stopLine() === 19 && row("sum").value === "(not listed)" && /Stepped · line 19/.test(st()),
+            st() + " / sum " + row("sum").value);
+      d2.querySelector('#tabs button[data-tab="rst"]').click();
+      var cur = d2.querySelector("#listing .cur-row");
+      var pcHex = ("00000" + I2.emu().pc.toString(16).toUpperCase()).slice(-6);
+      check(".rst tab marks the instruction under the PC", !!cur && cur.textContent.indexOf(pcHex) >= 0,
+            cur ? cur.textContent.trim().slice(0, 60) : "no marked row");
+      // Back in main, mid-way through line 19; its next call is rec(3), on line 6.
+      var seen2 = [];
+      for (var k = 0; k < 3 && I2.stopLine() !== 6; k++) { I2.step("into"); seen2.push(I2.stopLine()); }
+      check("C step into a call goes into it", I2.stopLine() === 6, "lines " + seen2.join(","));
+      check("C .rst mark follows the step", !!d2.querySelector("#listing .cur-row") &&
+            d2.querySelector("#listing .cur-row").textContent !== cur.textContent);
+    })
+
+    .then(function () {
       check("no uncaught errors", errs.length === 0, errs.join(" | "));
       report();
     })

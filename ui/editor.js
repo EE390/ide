@@ -187,9 +187,36 @@
     pre.className = "hl";
     pre.setAttribute("aria-hidden", "true");
     area.insertBefore(pre, textarea);
+    /* Whole-line marks (the debugger's current line) sit behind the coloured text and
+       follow it up and down, but not sideways: a bar spans the line however far the
+       text is scrolled. */
+    var marks = document.createElement("div");
+    marks.className = "marks";
+    marks.setAttribute("aria-hidden", "true");
+    area.insertBefore(marks, pre);
 
     function sync() {
       pre.style.transform = "translate(" + (-textarea.scrollLeft) + "px," + (-textarea.scrollTop) + "px)";
+      marks.style.transform = "translateY(" + (-textarea.scrollTop) + "px)";
+    }
+
+    /* [{ line, cls }]. Lines are 1.5em tall below a 10px padding, the same metrics the
+       textarea uses (app.css), so a mark's top is plain arithmetic. */
+    function setMarks(list) {
+      marks.innerHTML = (list || []).map(function (m) {
+        return "<div class='line-mark " + m.cls + "' data-line='" + m.line + "' style='top:calc(10px + " +
+          (m.line - 1) + " * 1.5em)'></div>";
+      }).join("");
+    }
+
+    /* Scroll so the line is in view, a third of the way down if it has to move. */
+    function reveal(line) {
+      var lh = parseFloat(getComputedStyle(textarea).lineHeight) || 18;
+      var top = 10 + (line - 1) * lh, view = textarea.clientHeight;
+      if (top < textarea.scrollTop || top + lh > textarea.scrollTop + view) {
+        textarea.scrollTop = Math.max(0, top - view / 3);
+      }
+      sync();
     }
 
     function refresh() {
@@ -299,7 +326,7 @@
       textarea.setSelectionRange(pos, pos);
     }
 
-    return { refresh: refresh, replaceAll: replaceAll };
+    return { refresh: refresh, replaceAll: replaceAll, setMarks: setMarks, reveal: reveal };
   }
 
   global.EE390Editor = {

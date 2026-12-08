@@ -19,6 +19,10 @@
   --hl-string: #8a5a00;
   --hl-label: #b3261e;
   --hl-selection: rgba(29, 95, 180, 0.22);
+  --bp: #d1352b;
+  --hl-current: rgba(240, 190, 20, 0.26);
+  --hl-current-edge: #c99400;
+  --changed: #b3261e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -40,6 +44,10 @@
     --hl-string: #e6c07b;
     --hl-label: #ff7b72;
     --hl-selection: rgba(108, 182, 255, 0.28);
+    --bp: #ff6b5e;
+    --hl-current: rgba(255, 205, 70, 0.17);
+    --hl-current-edge: #e6b422;
+    --changed: #ff9b8f;
   }
 }
 
@@ -93,7 +101,17 @@ body {
   padding: 10px 8px; text-align: right; user-select: none; overflow: hidden; white-space: pre;
   color: var(--muted); background: var(--surface-2); border-right: 1px solid var(--border);
   font-family: var(--mono); font-size: 0.82rem; line-height: 1.5;
+  padding-left: 20px; cursor: pointer;
 }
+/* Breakpoints: a dot left of the number, hollow when no code follows it. */
+.gutter > div { position: relative; }
+.gutter > div:hover { color: var(--text); }
+.gutter .bp::before {
+  content: ""; position: absolute; left: -15px; top: 50%; width: 0.7em; height: 0.7em;
+  margin-top: -0.35em; border-radius: 50%; background: var(--bp); box-sizing: border-box;
+}
+.gutter .bp.off::before { background: transparent; border: 1.5px solid var(--bp); }
+.gutter .cur { color: var(--text); background: var(--hl-current); }
 /* The editor: a transparent textarea over a coloured copy of its text (see editor.js).
    Both must lay text out identically, so they share every metric below, and the
    colours stick to plain hues: bold or italic could change a glyph's width. */
@@ -110,6 +128,12 @@ body {
   color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text);
 }
 #source::selection { background: var(--hl-selection); }
+/* The debugger's current line, behind the text (see editor.js setMarks). */
+.code-area .marks {
+  position: absolute; top: 0; left: 0; right: 0; font-size: 0.82rem; pointer-events: none; will-change: transform;
+}
+.code-area .line-mark { position: absolute; left: 0; right: 0; height: 1.5em; }
+.code-area .line-mark.cur { background: var(--hl-current); box-shadow: inset 3px 0 0 var(--hl-current-edge); }
 .code-area .hl {
   position: absolute; top: 0; left: 0; min-width: 100%; pointer-events: none;
   color: var(--text); background: transparent; will-change: transform;
@@ -149,8 +173,9 @@ body {
 }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
 .tabs button:disabled { opacity: 0.4; cursor: default; }
+.listing .cur-row { background: var(--hl-current); box-shadow: inset 3px 0 0 var(--hl-current-edge); }
 .listing {
-  flex: 0 0 auto; max-height: 30%; overflow: auto; margin: 0; padding: 8px 12px;
+  position: relative; flex: 0 0 auto; max-height: 30%; overflow: auto; margin: 0; padding: 8px 12px;
   border-top: 1px solid var(--border); font-family: var(--mono); font-size: 0.72rem;
   color: var(--text); white-space: pre; tab-size: 8;
 }
@@ -245,6 +270,50 @@ body {
 .reg-group { grid-column: 1; font-size: 0.7em; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .reg { display: flex; justify-content: space-between; gap: 0.3em; padding: 0.2em 0.45em; background: var(--surface); border: 1px solid var(--border); border-radius: 0.4em; font-family: var(--mono); font-size: 0.74em; white-space: nowrap; }
 .reg span:first-child { color: var(--muted); }
+
+/* Watch list: a tab of the editor's bottom panel, beside Messages, as in most IDEs. */
+.watch-panel {
+  flex: 0 0 auto; max-height: 34%; min-height: 0; display: flex; flex-direction: column; gap: 6px;
+  padding: 4px 12px 8px; border-top: 1px solid var(--border); font-size: 0.78rem;
+}
+.watch-panel[hidden] { display: none; }
+.watch-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.watch-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 0.95em; }
+.watch-table th {
+  position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 600;
+  color: var(--muted); padding: 0.1em 0.6em;
+}
+.watch-table td { padding: 0.15em 0.6em; border-top: 1px solid var(--border); white-space: nowrap; }
+.watch-table td.val { width: 100%; white-space: normal; word-break: break-all; }
+.watch-table .where { color: var(--muted); }
+.watch-table td.where[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 0.2em; }
+.watch-table tr.group td {
+  border-top: 0; padding-top: 0.45em; color: var(--accent);
+  font-weight: 600; font-size: 0.92em;
+}
+.watch-table tr.changed td.val { color: var(--changed); font-weight: 600; }
+.watch-table tr.bad td.val { color: var(--muted); font-style: italic; }
+.watch-table tr.empty td { color: var(--muted); border-top: 0; white-space: normal; }
+.watch-table td.ctl { text-align: right; }
+.watch-table select {
+  font: inherit; font-size: 0.95em; padding: 0 0.2em; border-radius: 0.35em;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+}
+.watch-table button.rm {
+  font: inherit; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 0.3em;
+}
+.watch-table button.rm:hover { color: var(--bp); }
+.watch-add { display: flex; gap: 0.4em; }
+.watch-add input {
+  flex: 1 1 auto; min-width: 0; font-family: var(--mono); font-size: 0.95em; padding: 0.3em 0.6em;
+  border: 1px solid var(--border); border-radius: 0.45em; background: var(--surface); color: var(--text); outline: none;
+}
+.watch-add input:focus { border-color: var(--accent); }
+.watch-add button {
+  font: inherit; font-size: 0.95em; padding: 0.3em 0.9em; border-radius: 0.45em; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+}
+.watch-add button:hover { border-color: var(--accent); }
 
 /* Side by side down to the app's 900 px minimum width; stacking only happens in a
    narrow browser window, and then each pane gets half the height. */

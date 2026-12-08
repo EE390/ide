@@ -37,8 +37,11 @@
       <button id="assemble" type="button">Assemble</button>
       <button id="savehex" type="button">Save .hex</button>
       <span class="sep"></span>
-      <button id="run" class="primary" type="button">▶ Run</button>
-      <button id="step" type="button">Step</button>
+      <button id="run" class="primary" type="button" title="Run or pause (F5). Run stops at breakpoints: click a line number to set one (F9).">▶ Run</button>
+      <button id="step-over" type="button" title="Step over (F10): run the current line, and any function it calls, then stop">Step over</button>
+      <button id="step-into" type="button" title="Step into (F11): run to the next line, going into a function if the line calls one">Step into</button>
+      <button id="step-out" type="button" title="Step out (Shift+F11): run until the current function returns">Step out</button>
+      <button id="step" type="button" title="Step one instruction (Ctrl+F11)">Instruction</button>
       <button id="reset" type="button">Reset</button>
       <label class="field">Speed
         <select id="speed">
@@ -57,16 +60,30 @@
     <section class="pane editor-pane">
       <div class="pane-head">
         <span id="filename">untitled.asm</span>
+        <span class="status" id="debug-status"></span>
         <span class="status" id="build-status">not assembled</span>
       </div>
       <div class="code">
-        <div class="gutter" id="gutter" aria-hidden="true"></div>
+        <div class="gutter" id="gutter" aria-hidden="true" title="Click a line number to set or clear a breakpoint (F9)"></div>
         <div class="code-area">
           <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
         </div>
       </div>
-      <div class="tabs" id="tabs" hidden></div>
+      <div class="tabs" id="tabs"></div>
       <div class="output" id="output"></div>
+      <div class="watch-panel" id="watch-panel" hidden>
+        <div class="watch-scroll">
+          <table class="watch-table">
+            <thead><tr><th>Name</th><th>Where</th><th>Value</th><th></th></tr></thead>
+            <tbody id="watch-rows"></tbody>
+          </table>
+        </div>
+        <form class="watch-add" id="watch-form">
+          <input id="watch-input" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="Add a variable, R3, @R0, 30H or X:0100H (,n for n bytes)">
+          <button type="submit">Watch</button>
+        </form>
+      </div>
       <pre class="listing" id="listing" hidden></pre>
     </section>
 
@@ -190,6 +207,7 @@
   <script src="engines/emu8051.js"></script>
   <script src="uart.js"></script>
   <script src="editor.js"></script>
+  <script src="debug.js"></script>
   <script src="monitor.js"></script>
   <script src="app.js"></script>
 </body>

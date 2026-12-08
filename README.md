@@ -42,14 +42,27 @@ one tool that also runs their code without a board.
   hex and sends text or hex back, and names the usual mistakes: a stopped Timer 1, a baud rate that
   does not match, REN left off, bytes lost because RI was not cleared. **Connect to → Board** points
   the same monitor at a real board's COM port; it steps aside while the board is flashed.
-- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F10` step. The IDE opens maximized.
+- **Debugger** — for both languages. Click a line number (or press `F9`) to set a breakpoint; Run
+  stops there. **Step over**, **Step into** and **Step out** go by source line, and **Instruction**
+  by single instruction. Interrupt handlers that fire during a step run to completion instead of
+  taking the step with them. The current line is marked in the editor and, for C, in the `.rst`
+  listing. The **Watch** tab lists the program's variables: DATA, IDATA, XDATA and BIT symbols in
+  assembly; globals, statics and the current function's locals in C. Add your own (`R3`, `@R0`,
+  `30H`, `X:0100H,4`). Values the last step changed are marked. A C local the compiler keeps in a
+  register is labelled as such, because the register holds other things once the variable is no
+  longer in use.
+- Keyboard: `Ctrl+O` open, `Ctrl+S` save, `F5` run/pause, `F9` breakpoint (`Ctrl+Shift+F9` clears
+  them all), `F10` step over, `F11` step into, `Shift+F11` step out, `Ctrl+F11` one instruction.
+  The IDE opens maximized.
 
 Opening a `.c` file switches the IDE to C; the **Language** selector does the same for a new file.
 
 ### Not yet
 
-Timer 2 as a baud-rate generator is not simulated (Timer 1 is). There is no debugger and no
-multi-file project support.
+Timer 2 as a baud-rate generator is not simulated (Timer 1 is). There is no multi-file project
+support. The debugger reads C from SDCC's listing rather than from debug records, so it knows each
+variable's size but not its type: the Watch tab guesses a format from the size, and the format menu
+next to each value corrects it. Locals of `__reentrant` functions live on the stack and are not shown.
 
 ## Install
 
@@ -81,11 +94,13 @@ IDE only invokes it. Its licence and source are linked from `NOTICE.txt` beside 
 
 ```
 ui/            the app: index.html, app.js, app.css; editor.js (colours, indentation),
-               uart.js (the simulated UART), monitor.js (the serial monitor)
+               uart.js (the simulated UART), monitor.js (the serial monitor),
+               debug.js (source maps, breakpoints, stepping, the watch list)
 ui/engines/    assembler + processor, synced from the website (do not edit here)
 src-tauri/     Rust shell: window, file access, serial ports, the C build
 scripts/       sync_engines.py, stage_sdcc.py, stage_stcgal.py
-tests/         ui-test.html, a browser check of the real UI
+tests/         ui-test.html, a browser check of the real UI; fixtures/, a real SDCC build
+               it uses to check the C debugger without a compiler
 ```
 
 ### Building it yourself
@@ -125,8 +140,8 @@ pass/fail for each check.
 - **Phase 2 — program the board.** Done by bundling [stcgal](https://github.com/grigorig/stcgal),
   with a cold-start prompt and a baud-rate choice. Known quirk on our boards: erasing failed at 115200
   but worked at 19200.
-- **Phase 3 — debugging.** Breakpoints, stepping by source line and a watch window, for both
-  languages. SDCC's `.rst` already maps every address to its C line, and `.map` gives the globals.
+- **Phase 3 — debugging.** Done: breakpoints, stepping by source line and a watch window, for
+  both languages. C is mapped from SDCC's `.rst`, so the compiler's command line is unchanged.
 - **Phase 4 — serial.** Done: the simulated UART and a serial monitor for the simulator and real
   boards. Still to come: Timer 2 baud rates.
 - **Phase 5 — more peripherals.** The LCD1602 first, then the ADC, clock, EEPROM and IR receiver
