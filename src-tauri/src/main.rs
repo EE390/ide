@@ -192,7 +192,10 @@ static BUILD_LOCK: Mutex<()> = Mutex::new(());
 ///   (an Arabic file name, say) reaches it as `?` and the build fails;
 /// - a name starting with '-' would be read as an option, not a file.
 fn build_stem(name: &str) -> String {
-    Path::new(name)
+    // Either separator, on every system: a Windows path read on macOS or Linux would
+    // otherwise be one long name full of backslashes.
+    let base = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name);
+    Path::new(base)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .filter(|s| {

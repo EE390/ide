@@ -88,16 +88,31 @@ next to each value corrects it. Locals of `__reentrant` functions live on the st
 
 ## Install
 
-Download the file for your system from [Releases](https://github.com/EE390/ide/releases):
+Download the file for your system from the latest release on the
+[Releases page](https://github.com/EE390/ide/releases/latest). Everything the IDE needs (the C compiler and
+the tool that programs the board) is inside it: there is nothing else to install.
 
-| System | File |
-| --- | --- |
-| Windows | `.msi` installer, or the portable `.exe` |
-| macOS | `.dmg` (Apple silicon or Intel) |
-| Linux | `.AppImage` or `.deb` |
+| System | The file ending in | |
+| --- | --- | --- |
+| Windows 10/11 | `_x64-setup.exe` | Recommended. Installs for your account, no administrator needed. |
+| | `_x64_en-US.msi` | The same app, for installing through IT tools. |
+| macOS, Apple silicon (M1 and later) | `_aarch64.dmg` | Open it and drag the app into Applications. |
+| macOS, Intel | `_x64.dmg` | |
+| Linux | `_amd64.AppImage` | Runs anywhere: `chmod +x` it, then run it. |
+| Debian, Ubuntu | `_amd64.deb` | `sudo apt install ./8051*.deb` |
 
-The builds are not code-signed, so Windows SmartScreen shows a warning on first run
-(**More info → Run anyway**), and macOS needs **right-click → Open** the first time.
+The builds are not code-signed, so the first launch needs one extra step:
+
+- **Windows:** SmartScreen says "Windows protected your PC". Choose **More info → Run anyway**.
+- **macOS:** the first open is refused. Open **System Settings → Privacy & Security**, scroll down to the
+  message about 8051 IDE and click **Open Anyway**. (On macOS 14 and earlier, right-click the app and
+  choose **Open**.) If macOS says the app is damaged, run `xattr -cr "/Applications/8051 IDE.app"` in
+  Terminal once.
+- **Linux:** to flash a board, your account needs access to serial ports:
+  `sudo usermod -aG dialout $USER`, then log out and back in.
+
+To program a real board on Windows you may also need the driver for the board's CH340 USB chip, if
+Windows did not install it by itself.
 
 ## How it is built
 

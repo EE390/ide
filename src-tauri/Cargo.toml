@@ -1,6 +1,6 @@
 [package]
 name = "ee390-ide"
-version = "0.1.0"
+version = "0.2.0"
 description = "8051 IDE: write, assemble, simulate and program 8051 microcontrollers"
 authors = ["Ibrahim Muhammed <Ibrahim.muhammed@ejust.edu.eg>"]
 license = "MIT"
