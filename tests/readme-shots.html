@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}iframe{border:0;width:100vw;height:100vh;display:block}</style>
+</head><body>
+<script>
+/* The README's screenshots (docs/images/), one scene per image:
+     tests/readme-shots.html?scene=hero|debug|c|board|modules|serial
+   Serve the repository root, open a scene in a 1600x1000 window and screenshot it, e.g.
+     msedge --headless=new --window-size=1600,1000 --virtual-time-budget=15000
+            --screenshot=hero.png http://127.0.0.1:8000/tests/readme-shots.html?scene=hero
+   then crop. The app runs with a stand-in desktop bridge, so Open loads the kit's examples
+   by name and C builds come from tests/fixtures. */
+var scene = (location.search.match(/scene=(\w+)/) || [])[1] || "hero";
+var DIR = "C:\\Users\\Student\\EE390\\";
+var files = {};
+var SERIAL = [
+  "; Greets you over the UART at 9600 baud, then echoes what you type.",
+  "        ORG 0000H",
+  "        MOV TMOD, #20H      ; Timer 1, mode 2: auto-reload",
+  "        MOV TH1, #0FDH      ; 9600 baud at 11.0592 MHz",
+  "        SETB TR1",
+  "        MOV SCON, #50H      ; mode 1, receiver on",
+  "        MOV DPTR, #HELLO",
+  "SEND:   CLR A",
+  "        MOVC A, @A+DPTR",
+  "        JZ ECHO",
+  "        LCALL PUTC",
+  "        INC DPTR",
+  "        SJMP SEND",
+  "ECHO:   JNB RI, ECHO        ; wait for a byte",
+  "        MOV A, SBUF",
+  "        CLR RI",
+  "        LCALL PUTC          ; and send it back",
+  "        SJMP ECHO",
+  "PUTC:   MOV SBUF, A",
+  "        JNB TI, $",
+  "        CLR TI",
+  "        RET",
+  "HELLO:  DB 'Hello from the 8051!', 13, 10, 'Type something: ', 0",
+  "        END"].join("\n");
+window.readFile = function (path) { return files[path.split("\\").pop()]; };
+window.cBuild = null;
+
+function load(names) {
+  return Promise.all(names.map(function (n) {
+    return fetch(n.indexOf("/") >= 0 ? n : "fixtures/" + n).then(function (r) { return r.text(); });
+  }));
+}
+
+var want = ["../ui/index.html", "ADC_Read_to_LCD.asm", "ADC_Read_to_Seven_Segment_Display.asm",
+            "DS1302_Date_Time_to_LCD.asm", "EEPROM_to_LCD.asm", "debug-sample.c", "debug-sample.rst", "debug-sample.ihx"];
+load(want).then(function (t) {
+  files["ADC_Read_to_LCD.asm"] = t[1];
+  files["ADC_Read_to_Seven_Segment_Display.asm"] = t[2];
+  files["DS1302_Date_Time_to_LCD.asm"] = t[3];
+  files["EEPROM_to_LCD.asm"] = t[4];
+  files["blink_and_sum.c"] = t[5];
+  files["hello_uart.asm"] = SERIAL;
+  window.cBuild = { ok: true, stdout: "", stderr: "", ihx: t[7], rst: t[6], map: "", mem: "" };
+  var bridge = "<base href='/ui/'><script>window.__TAURI__ = {" +
+    "dialog: { open: function () { return Promise.resolve(window.__next); }, save: function () { return Promise.resolve(null); } }," +
+    "core: { invoke: function (cmd, a) {" +
+    "  if (cmd === 'read_text_file') return Promise.resolve(parent.readFile(a.path));" +
+    "  if (cmd === 'compile_c') return Promise.resolve(parent.cBuild);" +
+    "  if (cmd === 'list_serial_ports') return Promise.resolve([{ name: 'COM5', description: 'USB-SERIAL CH340', likely_board: true }]);" +
+    "  if (cmd === 'app_version') return Promise.resolve('0.2.0');" +
+    "  return Promise.reject(new Error('not here: ' + cmd)); } }," +
+    "event: { listen: function () { return Promise.resolve(function () {}); } } };<\/script>";
+  var f = document.createElement("iframe");
+  f.srcdoc = t[0].replace("<head>", "<head>" + bridge);
+  f.onload = function () { setTimeout(function () { run(f.contentWindow); }, 50); };
+  document.body.appendChild(f);
+});
+
+function open(w, name) {
+  w.__next = DIR + name;
+  w.document.getElementById("open").click();
+  return new Promise(function (r) { setTimeout(r, 150); });
+}
+function lineOf(text, re) {
+  var lines = text.split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) if (re.test(lines[i])) return i + 1;
+  return 1;
+}
+
+function run(w) {
+  var d = w.document, I = w.EE390Ide;
+  var S = {
+    hero: function () {
+      I.setAnalog("pot", 2730);
+      return open(w, "ADC_Read_to_LCD.asm").then(function () { I.advance(0.4); });
+    },
+    debug: function () {
+      return open(w, "DS1302_Date_Time_to_LCD.asm").then(function () {
+        var line = lineOf(files["DS1302_Date_Time_to_LCD.asm"], /^\s+MOV @R0,A/);
+        I.toggleBreakpoint(line);
+        I.toggleBreakpoint(lineOf(files["DS1302_Date_Time_to_LCD.asm"], /^\s+LCALL CLEAR_LCD ; Clear the LCD$/));
+        I.advance(2);
+        I.step("over");
+        I.step("over");
+      });
+    },
+    c: function () {
+      return open(w, "blink_and_sum.c").then(function () {
+        return new Promise(function (r) { setTimeout(r, 300); });
+      }).then(function () {
+        I.toggleBreakpoint(14);
+        I.advance(0.05);
+        I.advance(0.05);
+        I.step("over");
+      });
+    },
+    board: function () {
+      I.setAnalog("pot", 3071);
+      return open(w, "ADC_Read_to_Seven_Segment_Display.asm").then(function () {
+        I.advance(0.3);
+      });
+    },
+    modules: function () {
+      I.eepromMem().fill(0xFF);
+      I.setTemperature(23.5);
+      return open(w, "EEPROM_to_LCD.asm").then(function () {
+        I.advance(1.5);
+        function key(r, c) { I.padPress(r, c, true); I.advance(0.15); I.padPress(r, c, false); I.advance(0.15); }
+        key(0, 1); I.advance(0.3); key(0, 0); key(0, 1); key(0, 3); key(1, 1); I.advance(0.6);
+        d.querySelector('#tabs [data-tab="modules"]').click();
+        I.advance(0.02);
+      });
+    },
+    serial: function () {
+      return open(w, "hello_uart.asm").then(function () {
+        d.getElementById("serial-toggle").click();
+        I.advance(0.1);
+        var inp = d.getElementById("ser-input");
+        inp.value = "EE 390";
+        d.getElementById("ser-form").requestSubmit();
+        I.advance(0.1);
+      });
+    }
+  };
+  S[scene]().then(function () { document.title = "done"; });
+}
+</script>
+</body></html>
